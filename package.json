@@ -1,11 +1,11 @@
 {
-  "name": "family-points",
+  "name": "karrotz",
   "version": "1.0.0",
-  "description": "A points, chores and consequences board for parents",
+  "description": "Karrotz: Bless Your Child with Rewards. A points, chores and consequences board for parents",
   "scripts": {
     "build:firebase": "esbuild src/firebase-entry.js --bundle --format=esm --minify --outfile=vendor/firebase.js",
-    "emulators": "firebase emulators:start --project demo-family-points",
-    "test:rules": "firebase emulators:exec --project demo-family-points --only firestore \"node tests/rules.test.mjs\""
+    "emulators": "firebase emulators:start --project demo-karrotz",
+    "test:rules": "firebase emulators:exec --project demo-karrotz --only firestore \"node tests/rules.test.mjs\""
   },
   "author": "",
   "license": "ISC",

@@ -1,7 +1,7 @@
 {
-  "name": "Family Points",
-  "short_name": "Family Points",
-  "description": "A points board for parents: chores, behavior, penalties and rewards.",
+  "name": "Karrotz",
+  "short_name": "Karrotz",
+  "description": "Bless Your Child with Rewards. A points board for parents: chores, behavior, penalties and rewards.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

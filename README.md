@@ -1,6 +1,8 @@
-# Family Points
+# Karrotz
 
-A points board for parents. Reward chores, good behavior, obedience, attitude and schoolwork; take points away; run timed penalties such as time-outs or no screens; and let children spend points on rewards and timed privileges.
+**Bless Your Child with Rewards.**
+
+Karrotz is a points board for parents. Reward chores, good behavior, obedience, attitude and schoolwork; take points away; run timed penalties such as time-outs or no screens; and let children spend points on rewards and timed privileges.
 
 - **For parents only.** Children have no accounts and cannot open it.
 - **Any number of families.** Each family is private. Parents sign up with email and password, and invite their partner with a one-time code.
@@ -25,11 +27,11 @@ It is a plain website (HTML, CSS and JavaScript, with no build step for the app 
 ### 1. Create the Firebase project
 
 1. Go to <https://console.firebase.google.com> and sign in with a Google account.
-2. **Create a project.** Any name, such as `family-points`. Google Analytics is not needed.
+2. **Create a project.** Any name, such as `karrotz`. Google Analytics is not needed.
 3. **Authentication:** Build → Authentication → Get started → Sign-in method → **Email/Password** → Enable → Save.
 4. **Database:** Build → Firestore Database → Create database. Choose a location near you, and start in **production mode**.
 5. **Security rules:** in Firestore Database → **Rules**, replace everything with the contents of [`firestore.rules`](firestore.rules) and click **Publish**. These rules are what keep each family's data private, so don't skip this step.
-6. **Web app settings:** Project settings (gear icon) → General → Your apps → the **web** icon (`</>`). Name it `Family Points` (no Firebase Hosting needed) → Register. Copy the `firebaseConfig` values it shows into [`firebase-config.js`](firebase-config.js). These values are not secret; anyone can see them in a website's code.
+6. **Web app settings:** Project settings (gear icon) → General → Your apps → the **web** icon (`</>`). Name it `Karrotz` (no Firebase Hosting needed) → Register. Copy the `firebaseConfig` values it shows into [`firebase-config.js`](firebase-config.js). These values are not secret; anyone can see them in a website's code.
 
 ### 2. Publish on GitHub Pages
 
@@ -63,7 +65,7 @@ npm run test:rules        # security rules tests on the Firestore emulator (need
 npm run emulators         # local Auth and Firestore emulators
 ```
 
-To try the app against the emulators, serve the folder locally (for example `python3 -m http.server 5173`), use a `firebase-config.js` with `projectId: 'demo-family-points'`, and open `http://localhost:5173/?emu`.
+To try the app against the emulators, serve the folder locally (for example `python3 -m http.server 5173`), use a `firebase-config.js` with `projectId: 'demo-karrotz'`, and open `http://localhost:5173/?emu`.
 
 The Firebase SDK is bundled into `vendor/firebase.js` from `src/firebase-entry.js`. To update it, change the `firebase` version in `package.json`, run `npm install`, then `npm run build:firebase`.
 

@@ -1,4 +1,4 @@
-// Family Points: a points board for parents, on Firebase.
+// Karrotz (Bless Your Child with Rewards): a points board for parents, on Firebase.
 // Data layout (see firestore.rules for who can do what):
 //   families/{fid}            name, owner, members[uid], names{uid: name}
 //   families/{fid}/kids/{id}   name, color, order, bal (running point balance)
@@ -650,7 +650,7 @@ $('#invite').onclick = async () => {
   d.onclick = async e => {
     if (e.target.closest('[data-c]')) d.close();
     else if (e.target.closest('[data-copy]')) { try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch (err) { toast('Copying was blocked. Write down the code instead.'); } }
-    else if (e.target.closest('[data-share]')) { try { await navigator.share({ title: 'Join our family on Family Points', text: `Join ${fam?.name || 'our family'} on Family Points with code ${code}`, url: link }); } catch (err) { } }
+    else if (e.target.closest('[data-share]')) { try { await navigator.share({ title: 'Join our family on Karrotz', text: `Join ${fam?.name || 'our family'} on Karrotz with code ${code}`, url: link }); } catch (err) { } }
   };
   d.oncancel = null; d.showModal();
 };

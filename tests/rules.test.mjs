@@ -7,7 +7,7 @@ import {
 } from 'firebase/firestore';
 
 const env = await initializeTestEnvironment({
-  projectId: 'demo-family-points',
+  projectId: 'demo-karrotz',
   firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 }
 });
 

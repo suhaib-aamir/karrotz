@@ -1,7 +1,7 @@
 :root{color-scheme:light dark;
 --bg:light-dark(#ffffff,#0d1130);--card:light-dark(#ffffff,#161b45);--soft:light-dark(#f1f4ff,#1d2457);
 --ink:light-dark(#141a3a,#eef1ff);--mute:light-dark(#555d80,#a9b0d8);--line:light-dark(#dde2f4,#2b3370);
---blue:light-dark(#2f5bea,#86a0ff);--band:light-dark(#2f5bea,#1a2683);--sun:#ffc93c;--coral:light-dark(#e23d43,#ff8a8e);--coralbg:light-dark(#ffe9ea,#3b1830)}
+--blue:light-dark(#2f5bea,#86a0ff);--band:light-dark(#2f5bea,#1a2683);--sun:#ff8a1f;--coral:light-dark(#e23d43,#ff8a8e);--coralbg:light-dark(#ffe9ea,#3b1830)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Nunito,system-ui,sans-serif;overflow-x:clip}
@@ -24,7 +24,12 @@ label{display:grid;gap:4px;font-weight:700;font-size:14px}
 header{background:var(--band);color:#fff}
 .top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding-top:18px;padding-bottom:10px}
 .top h1{font-size:clamp(32px,5vw,46px);display:flex;align-items:center;gap:10px}
-.top h1 svg{width:.9em;height:.9em;flex:none}
+.top h1 svg{width:.95em;height:.95em;flex:none}
+.brand{display:grid;gap:2px}
+.motto{font:700 15px/1.2 Nunito,sans-serif;color:#fff;opacity:.92;margin:0}
+.hello{display:grid;justify-items:center;gap:6px;text-align:center;margin-bottom:6px}
+.hello .big{width:88px;height:88px}
+.slogan{font:800 clamp(24px,5vw,30px)/1.1 "Baloo 2",sans-serif;color:var(--blue);margin:0}
 #sync{font-size:13px;opacity:.85;margin-right:auto}
 .live{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--sun);margin-right:6px}
 nav{display:flex;gap:4px;padding-bottom:0}

@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Family Points</title>
-<meta name="description" content="A points board for parents: reward chores, good behavior, attitude and schoolwork, take points away, run timed penalties, and let children spend points on rewards. Both parents see changes live.">
+<title>Karrotz</title>
+<meta name="description" content="Karrotz: Bless Your Child with Rewards. A points board for parents: reward chores, good behavior, attitude and schoolwork, take points away, run timed penalties, and let children spend points on rewards. Both parents see changes live.">
 <meta name="theme-color" content="#2f5bea">
+<meta name="application-name" content="Karrotz">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Family Points">
+<meta name="apple-mobile-web-app-title" content="Karrotz">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -22,7 +23,7 @@
 <body>
 <header>
   <div class="wrap top">
-    <h1><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#ffc93c" d="M12 1.8l3 6.4 7 .8-5.2 4.8 1.4 6.9L12 17.2l-6.2 3.5 1.4-6.9L2 9l7-.8z"/></svg>Family Points</h1>
+    <div class="brand"><h1><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#3aa655" d="M16.4 7.6C15.7 4.6 16.8 2 19 .9c.5 2.7-.2 5-2.6 6.7zM16.4 7.6c3-.6 5.5.4 6.7 2.5-2.7.5-5-.2-6.7-2.5zM16.4 7.6c1-2.6 3.5-4.1 6.2-4.1-.8 2.5-3 4-6.2 4.1z"/><path fill="#ff8a1f" d="M17 7.2c1.9 1.9 1.5 4.4-.5 6.3L5.2 22.2c-1.1.8-2.6-.5-1.9-1.7l7.3-12.2C12.6 5.9 15.3 5.4 17 7.2z"/><path fill="none" stroke="#c4560a" stroke-width=".9" stroke-linecap="round" d="M9.2 12.6l2 1M7.4 15.8l1.6.8M11.6 9.6l1.5.9"/></svg>Karrotz</h1><p class="motto">Bless Your Child with Rewards</p></div>
     <span id="sync"></span>
     <button id="famBtn" type="button" hidden></button>
   </div>
@@ -38,14 +39,15 @@
   <!-- Shown when firebase-config.js has not been filled in -->
   <section id="v-config" class="gate" hidden>
     <h2>Almost ready</h2>
-    <p>This copy of Family Points is not connected to a Firebase project yet. Paste your project's settings into <code>firebase-config.js</code>, as the README explains.</p>
+    <p>This copy of Karrotz is not connected to a Firebase project yet. Paste your project's settings into <code>firebase-config.js</code>, as the README explains.</p>
   </section>
 
   <section id="v-loading" class="gate"><h2>Loading…</h2></section>
 
   <section id="v-auth" class="gate" hidden>
+    <div class="hello"><svg class="big" viewBox="0 0 24 24" aria-hidden="true"><path fill="#3aa655" d="M16.4 7.6C15.7 4.6 16.8 2 19 .9c.5 2.7-.2 5-2.6 6.7zM16.4 7.6c3-.6 5.5.4 6.7 2.5-2.7.5-5-.2-6.7-2.5zM16.4 7.6c1-2.6 3.5-4.1 6.2-4.1-.8 2.5-3 4-6.2 4.1z"/><path fill="#ff8a1f" d="M17 7.2c1.9 1.9 1.5 4.4-.5 6.3L5.2 22.2c-1.1.8-2.6-.5-1.9-1.7l7.3-12.2C12.6 5.9 15.3 5.4 17 7.2z"/><path fill="none" stroke="#c4560a" stroke-width=".9" stroke-linecap="round" d="M9.2 12.6l2 1M7.4 15.8l1.6.8M11.6 9.6l1.5.9"/></svg><p class="slogan">Bless Your Child with Rewards</p></div>
     <h2 id="authTitle">Sign in</h2>
-    <p class="mute" id="authIntro">Family Points is for parents. Children don't need an account and can't open it.</p>
+    <p class="mute" id="authIntro">Karrotz is for parents. Children don't need an account and can't open it.</p>
     <form id="authForm" novalidate>
       <label id="nameRow" hidden>Your name<input id="aName" autocomplete="name" maxlength="40"></label>
       <label>Email<input id="aEmail" type="email" autocomplete="email" required></label>
