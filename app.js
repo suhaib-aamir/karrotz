@@ -1,0 +1,698 @@
+// Family Points: a points board for parents, on Firebase.
+// Data layout (see firestore.rules for who can do what):
+//   families/{fid}            name, owner, members[uid], names{uid: name}
+//   families/{fid}/kids/{id}   name, color, order, bal (running point balance)
+//   families/{fid}/items/{id}  the points menu: type earn|deduct|penalty|reward
+//   families/{fid}/log/{id}    every award, deduction, penalty and reward, with the parent's uid
+//   families/{fid}/timers/{id} running penalty and reward timers
+//   invites/{code}             one-time codes to join a family
+
+import {
+  initializeApp, getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword,
+  sendPasswordResetEmail, updateProfile, signOut, deleteUser, connectAuthEmulator,
+  reauthenticateWithCredential, EmailAuthProvider,
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
+  collection, doc, query, where, orderBy, limit, onSnapshot, getDoc, getDocs, setDoc, updateDoc,
+  deleteDoc, writeBatch, increment, arrayUnion, arrayRemove, Timestamp
+} from './vendor/firebase.js';
+import { firebaseConfig } from './firebase-config.js';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const CATS = ['Chores', 'Behavior', 'Obedience', 'Attitude', 'Learning', 'Kindness', 'Other'];
+const KINDS = { earn: 'Earn', deduct: 'Deduction', penalty: 'Penalty', reward: 'Reward', adjust: 'Adjustment' };
+const COLORS = ['#2f5bea', '#ff7a1a', '#8e44d8', '#e5337f', '#0a9aa8', '#c99300', '#5b6b7c'];
+const VIEWS = ['home', 'history', 'report', 'setup'];
+const GATES = ['config', 'loading', 'auth', 'nofam'];
+const DAY = 86400000;
+const LIVE_DAYS = 8;          // history kept live on screen; older entries load on request
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+const STARTER = [
+  ['earn', 'Made bed', 'Chores', 2, 0, 1], ['earn', 'Tidied bedroom', 'Chores', 5, 0, 1], ['earn', 'Helped with dishes', 'Chores', 5, 0, 0], ['earn', 'Fed the pet', 'Chores', 3, 0, 1], ['earn', 'Put laundry away', 'Chores', 3, 0, 1],
+  ['earn', 'Homework done without reminders', 'Learning', 10, 0, 1], ['earn', 'Read for 20 minutes', 'Learning', 5, 0, 2], ['earn', 'Practiced instrument', 'Learning', 5, 0, 1], ['earn', 'Good note from teacher', 'Learning', 15, 0, 0],
+  ['earn', 'Listened the first time', 'Obedience', 2, 0, 0], ['earn', 'Great attitude all day', 'Attitude', 10, 0, 1], ['earn', 'Kind to a sibling', 'Kindness', 3, 0, 0], ['earn', 'Told the truth when it was hard', 'Behavior', 10, 0, 0],
+  ['deduct', 'Not listening after two reminders', 'Obedience', 3], ['deduct', 'Talking back', 'Attitude', 5], ['deduct', 'Whining or tantrum', 'Attitude', 3], ['deduct', 'Hitting or pushing', 'Behavior', 10], ['deduct', 'Lying', 'Behavior', 10], ['deduct', 'Left a mess', 'Chores', 2],
+  ['penalty', 'Time-out', 'Behavior', 0, 5], ['penalty', 'Long time-out', 'Behavior', 0, 10], ['penalty', 'No screens', 'Behavior', 5, 60], ['penalty', 'Early bedtime', 'Behavior', 0, 30], ['penalty', 'No video games for the evening', 'Behavior', 10, 180],
+  ['reward', 'Tablet time', 'Other', 20, 30], ['reward', 'Stay up late', 'Other', 30, 30], ['reward', 'Pick dinner', 'Other', 25, 0], ['reward', 'Choose the family movie', 'Other', 40, 0], ['reward', 'Trip to the park', 'Other', 50, 0], ['reward', 'Small toy or treat', 'Other', 60, 0], ['reward', '$5 to spend', 'Other', 100, 0], ['reward', 'Sleepover with a friend', 'Other', 150, 0]
+];
+
+/* ---------- state ---------- */
+const S = { kids: new Map(), items: new Map(), log: new Map(), timers: new Map() };
+const older = new Map();        // log entries loaded on request, outside the live window
+let olderFrom = null;           // older entries are complete from this time onward (0 = everything)
+let olderDone = false;
+let auth, db, me = null, fams = [], fid = null, fam = null;
+let famUnsub = null, subs = [], loaded = new Set(), liveSince = 0, firstLog = false, retries = 0, retryT = 0;
+const ui = { view: 'home', kid: null, period: 7, tab: 'earn', hMore: 200, gate: 'loading' };
+
+const configured = firebaseConfig && firebaseConfig.apiKey && !/PASTE/i.test(firebaseConfig.apiKey);
+
+/* ---------- small helpers ---------- */
+const uidMine = () => me?.uid || '';
+const col = c => collection(db, 'families', fid, c);
+const okColor = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : COLORS[0];
+const kids = () => [...S.kids.values()].sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)));
+const items = t => [...S.items.values()].filter(i => i.type === t).sort((a, b) => CATS.indexOf(a.cat) - CATS.indexOf(b.cat) || (a.pts || 0) - (b.pts || 0) || String(a.name).localeCompare(String(b.name)));
+const forKid = (i, k) => !Array.isArray(i.kids) || !i.kids.length || i.kids.includes(k);
+const allLogs = () => { const m = new Map(older); for (const [k, v] of S.log) m.set(k, v); return [...m.values()].sort((a, b) => b.ts - a.ts); };
+const dk = t => { const d = new Date(t); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
+const today = () => dk(Date.now());
+const bal = k => Math.round(+S.kids.get(k)?.bal || 0);
+const kname = k => S.kids.get(k)?.name || 'Someone';
+const pname = id => fam?.names?.[id] || (id && id === uidMine() ? 'You' : 'A parent');
+const fmtPts = p => (p > 0 ? '+' : p < 0 ? '−' : '') + Math.abs(p);
+const clampN = (v, max) => Math.max(0, Math.min(max, Math.round(+v || 0)));
+const tEnd = t => (+t.start || 0) + (+t.mins || 0) * 60000;
+const kidTimers = k => [...S.timers.values()].filter(t => t.kid === k && Date.now() - tEnd(t) < 6 * 3600000).sort((a, b) => tEnd(a) - tEnd(b));
+const initial = n => esc((String(n || '?').trim()[0] || '?').toUpperCase());
+function todayNet(k) { const t = today(); let up = 0, dn = 0; for (const l of S.log.values()) if (l.kid === k && dk(l.ts) === t) { if (l.pts > 0) up += l.pts; else dn -= l.pts } return { up, dn }; }
+function usedToday(k, id) { const t = today(); let n = 0; for (const l of S.log.values()) if (l.kid === k && l.item === id && dk(l.ts) === t) n++; return n; }
+const ready = () => ['kids', 'items', 'log', 'timers'].every(c => loaded.has(c));
+
+function fail(e) {
+  console.error(e);
+  const c = e?.code || '';
+  if (c.includes('permission-denied')) toast('You no longer have access to that. You may have been removed from this family.');
+  else if (c.includes('resource-exhausted')) toast('The app has hit its free daily limit. Try again tomorrow.');
+  else toast('That change could not be saved. Check your connection and try again.');
+}
+function commit(b) { b.commit().catch(fail); }   // writes show at once and sync in the background, even offline
+
+/* ---------- start-up ---------- */
+function start() {
+  if (!configured) { ui.gate = 'config'; render(); return; }
+  const app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+  const local = ['localhost', '127.0.0.1'].includes(location.hostname);
+  if (local && new URLSearchParams(location.search).has('emu')) {
+    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+    connectFirestoreEmulator(db, '127.0.0.1', 8080);
+  }
+  const join = new URLSearchParams(location.search).get('join');
+  if (join) { try { sessionStorage.setItem('fp-join', join.toUpperCase().slice(0, 8)); } catch (e) { } }
+  onAuthStateChanged(auth, user => {
+    me = user;
+    stopFamily(); if (famUnsub) { famUnsub(); famUnsub = null; }
+    fams = []; fid = null; fam = null;
+    if (!user) { ui.gate = 'auth'; render(); return; }
+    ui.gate = 'loading'; render();
+    // Families only count once the server has them: a family created a moment ago on this
+    // device is not readable by the security rules until the server has saved it.
+    famUnsub = onSnapshot(query(collection(db, 'families'), where('members', 'array-contains', user.uid)), { includeMetadataChanges: true }, snap => {
+      fams = snap.docs.filter(d => d.id === fid || !d.metadata.hasPendingWrites).map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.created || 0) - (b.created || 0));
+      if (snap.metadata.fromCache && !fams.length) return;   // wait for the server before saying there is none
+      let want = fid;
+      if (!want || !fams.some(f => f.id === want)) { try { want = localStorage.getItem('fp-family-' + user.uid); } catch (e) { } }
+      if (!fams.some(f => f.id === want)) want = fams[0]?.id || null;
+      fam = fams.find(f => f.id === want) || null;
+      if (want !== fid) openFamily(want);
+      ui.gate = fid ? '' : 'nofam';
+      const code = (() => { try { return sessionStorage.getItem('fp-join'); } catch (e) { return null; } })();
+      if (code && ui.gate === 'nofam') $('#jCode').value = code;
+      else if (code && fid && !fams.some(f => f.joinCode === code)) offerJoin(code);
+      render();
+    }, err => { fail(err); ui.gate = 'nofam'; render(); });
+  });
+}
+
+function stopFamily() {
+  subs.forEach(u => u()); subs = [];
+  Object.values(S).forEach(m => m.clear()); older.clear(); olderFrom = null; olderDone = false;
+  loaded = new Set(); firstLog = false;
+}
+function openFamily(id) {
+  stopFamily(); fid = id; ui.kid = null;
+  if (!id) return;
+  try { localStorage.setItem('fp-family-' + uidMine(), id); } catch (e) { }
+  liveSince = Date.now() - LIVE_DAYS * DAY;
+  const listen = (name, q) => subs.push(onSnapshot(q, { includeMetadataChanges: false }, snap => {
+    const m = new Map(); snap.docs.forEach(d => m.set(d.id, { ...d.data(), id: d.id }));
+    if (name === 'log' && firstLog) for (const ch of snap.docChanges()) {
+      const v = ch.type === 'added' && ch.doc.data();
+      if (v && v.pid && v.pid !== uidMine() && Date.now() - (+v.ts || 0) < 120000 && !ch.doc.metadata.hasPendingWrites)
+        toast(`${pname(v.pid)}: ${kname(v.kid)} · ${v.name}${v.pts ? ' ' + fmtPts(v.pts) : ''}`);
+    }
+    if (name === 'log' && !snap.metadata.fromCache) firstLog = true;
+    S[name] = m; if (!snap.metadata.fromCache) { loaded.add(name); retries = 0; } else if (m.size) loaded.add(name);
+    queue();
+  }, err => {
+    // A listener stops for good after an error; try the family again a few times before giving up.
+    if (retryT) return;
+    if (fid === id && retries < 3) { retries++; retryT = setTimeout(() => { retryT = 0; if (fid === id) openFamily(id); }, 1500 * retries); }
+    else fail(err);
+  }));
+  listen('kids', col('kids'));
+  listen('items', col('items'));
+  listen('timers', col('timers'));
+  listen('log', query(col('log'), where('ts', '>=', liveSince), orderBy('ts', 'desc')));
+}
+
+/* ---------- loading older history (one-time reads) ---------- */
+async function loadSince(from) {          // from = 0 loads everything
+  if (olderFrom !== null && olderFrom <= from) return;
+  const parts = [where('ts', '<', olderFrom ?? liveSince)];
+  if (from) parts.push(where('ts', '>=', from));
+  const snap = await getDocs(query(col('log'), ...parts, orderBy('ts', 'desc')));
+  snap.docs.forEach(d => older.set(d.id, { ...d.data(), id: d.id }));
+  olderFrom = from; if (!from) olderDone = true;
+}
+async function loadOlderPage() {
+  const oldest = allLogs().at(-1)?.ts ?? liveSince;
+  const snap = await getDocs(query(col('log'), where('ts', '<', Math.min(oldest, olderFrom ?? liveSince)), orderBy('ts', 'desc'), limit(200)));
+  snap.docs.forEach(d => older.set(d.id, { ...d.data(), id: d.id }));
+  if (snap.size < 200) { olderDone = true; olderFrom = 0; }
+}
+
+/* ---------- point actions ---------- */
+function apply(kidIds, it, note) {
+  if (!kidIds.length) return;
+  const b = writeBatch(db), made = [];
+  for (const k of kidIds) {
+    const sign = it.type === 'earn' ? 1 : it.type === 'adjust' ? (Math.sign(it.pts) || 1) : -1;
+    const pts = sign * Math.abs(+it.pts || 0), mins = +it.mins || 0;
+    const ref = doc(col('log'));
+    b.set(ref, { kid: k, type: it.type, item: it.id || '', name: it.name, cat: it.cat || 'Other', pts, mins, note: note || '', ts: Date.now(), pid: uidMine() });
+    if (pts) b.update(doc(col('kids'), k), { bal: increment(pts) });
+    const m = { log: ref.id, kid: k, pts, timer: null };
+    if (mins > 0 && (it.type === 'penalty' || it.type === 'reward')) {
+      const tr = doc(col('timers'));
+      b.set(tr, { kid: k, log: ref.id, name: it.name, kind: it.type, start: Date.now(), mins });
+      m.timer = tr.id;
+    }
+    made.push(m);
+  }
+  commit(b);
+  const p = made[0].pts;
+  toast(`${kidIds.map(kname).join(', ')}: ${it.name}${p ? ' ' + fmtPts(p) : ''}`, () => undo(made));
+}
+function undo(made) {
+  const b = writeBatch(db);
+  for (const m of made) {
+    b.delete(doc(col('log'), m.log));
+    if (m.pts && S.kids.has(m.kid)) b.update(doc(col('kids'), m.kid), { bal: increment(-m.pts) });
+    if (m.timer) b.delete(doc(col('timers'), m.timer));
+  }
+  commit(b);
+}
+function deleteEntry(l) {
+  const b = writeBatch(db);
+  b.delete(doc(col('log'), l.id));
+  if (l.pts && S.kids.has(l.kid)) b.update(doc(col('kids'), l.kid), { bal: increment(-l.pts) });
+  for (const t of S.timers.values()) if (t.log === l.id) b.delete(doc(col('timers'), t.id));
+  older.delete(l.id);
+  commit(b);
+}
+
+/* ---------- rendering ---------- */
+let qd = 0;
+function queue() { if (!qd) { qd = 1; requestAnimationFrame(() => { qd = 0; render(); }); } }
+function render() {
+  const gate = ui.gate;
+  GATES.forEach(g => $('#v-' + g).hidden = gate !== g);
+  const inApp = !gate;
+  $('#nav').hidden = !inApp;
+  $('#famBtn').hidden = !inApp;
+  if (inApp) {
+    $('#famBtn').textContent = fam?.name || 'Family';
+    $('#famBtn').setAttribute('aria-label', fams.length > 1 ? 'Switch family' : 'Family settings');
+  }
+  $('#sync').innerHTML = inApp ? (navigator.onLine === false ? 'Offline: changes will sync later' : '<span class="live"></span>Live') : '';
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === ui.view));
+  if (!inApp) { VIEWS.forEach(v => $('#v-' + v).hidden = true); $('#v-kid').hidden = true; return; }
+  if (ui.kid && !S.kids.has(ui.kid) && ready()) ui.kid = null;
+  const showKid = ui.view === 'home' && ui.kid;
+  $('#v-home').hidden = ui.view !== 'home' || !!showKid;
+  $('#v-kid').hidden = !showKid;
+  VIEWS.slice(1).forEach(v => $('#v-' + v).hidden = ui.view !== v);
+  if (showKid) renderKid(); else if (ui.view === 'home') renderBoard();
+  else ({ history: renderHistory, report: renderReport, setup: renderSetup })[ui.view]();
+  tick();
+}
+
+function timerHTML(t) {
+  return `<div class="timer ${t.kind === 'reward' ? 'reward' : ''}" data-end="${tEnd(t)}" data-ms="${(+t.mins || 0) * 60000}">
+    <div class="tb"><span>${t.kind === 'reward' ? 'Enjoying: ' : ''}${esc(t.name)}</span><b class="tleft"></b></div><i><u></u></i>
+    <div class="tbtn"><button type="button" data-tadd="${esc(t.id)}">+5 min</button><button type="button" data-tend="${esc(t.id)}">End</button></div></div>`;
+}
+function nextGoal(k, b) {
+  const r = items('reward').filter(i => forKid(i, k) && +i.pts > 0);
+  const next = r.filter(i => i.pts > b).sort((a, c) => a.pts - c.pts)[0];
+  if (next) return `<div class="goal"><b>${next.pts - b}</b> more for <b>${esc(next.name)}</b><i><u style="width:${Math.max(0, Math.min(100, b / next.pts * 100))}%"></u></i></div>`;
+  const best = r.sort((a, c) => c.pts - a.pts)[0];
+  return best ? `<div class="goal">Can redeem anything on the reward menu, up to <b>${esc(best.name)}</b></div>` : '';
+}
+function renderBoard() {
+  const K = kids(), el = $('#board');
+  if (!K.length) {
+    el.innerHTML = `<div class="empty" style="grid-column:1/-1">${ready() ? `<h2>Let's set up ${esc(fam?.name || 'your family')}</h2>
+      <p class="mute">Add each child, then load a starter menu of chores, behaviors, penalties and rewards. You can change every item later.</p>
+      <div class="ctl" style="justify-content:center"><button class="primary" type="button" data-edit-kid="">Add a child</button>${S.items.size ? '' : '<button type="button" data-starter>Load starter menu</button>'}</div>` : '<h2>Loading your family…</h2>'}</div>`;
+    return;
+  }
+  el.innerHTML = K.map(k => {
+    const b = bal(k.id), t = todayNet(k.id), id = esc(k.id);
+    return `<article class="kid" style="--c:${okColor(k.color)}">
+      <div class="kh" data-open="${id}" role="button" tabindex="0" aria-label="Open ${esc(k.name)}'s page"><span class="av">${initial(k.name)}</span>
+        <div><h3>${esc(k.name)}</h3><p class="mute">Today <b class="up">+${t.up}</b> <b class="dn">−${t.dn}</b></p></div>
+        <div class="bal"><strong class="num">${b}</strong><span>points</span></div></div>
+      <div class="kb">${kidTimers(k.id).map(timerHTML).join('')}${nextGoal(k.id, b)}
+      <div class="acts">
+        <button class="e" type="button" data-sheet="earn" data-k="${id}">+ Earn</button><button class="d" type="button" data-sheet="deduct" data-k="${id}">− Deduct</button>
+        <button type="button" data-sheet="penalty" data-k="${id}">Penalty</button><button type="button" data-sheet="reward" data-k="${id}">Redeem</button></div>
+      </div></article>`;
+  }).join('');
+}
+
+function renderKid() {
+  const k = S.kids.get(ui.kid); if (!k) return;
+  const b = bal(k.id);
+  const earnRows = items('earn').filter(i => forKid(i, k.id)).map(i => {
+    const n = usedToday(k.id, i.id), lim = +i.limit || 0, full = lim && n >= lim;
+    return `<div class="row"><div class="grow"><b>${esc(i.name)}</b><small>${esc(i.cat)}${lim ? ` · ${n}/${lim} today` : n ? ` · ${n} today` : ''}</small></div><span class="pts up">+${clampN(i.pts, 1e5)}</span>
+    <button type="button" class="primary" data-do="${esc(i.id)}" ${full ? 'disabled' : ''}>${full ? 'Limit reached today' : 'Award'}</button></div>`;
+  }).join('');
+  const rewRows = items('reward').filter(i => forKid(i, k.id)).map(i => {
+    const c = clampN(i.pts, 1e5), can = b >= c;
+    return `<div class="row"><div class="grow"><b>${esc(i.name)}</b><small>${+i.mins ? i.mins + ' minutes · ' : ''}${can ? 'Has enough points' : (c - b) + ' more points'}</small><div class="bar"><i><u style="width:${c ? Math.min(100, Math.max(0, b / c * 100)) : 100}%"></u></i></div></div><span class="pts">${c}</span>
+    <button type="button" data-do="${esc(i.id)}" ${!can ? 'disabled' : ''}>Redeem</button></div>`;
+  }).join('');
+  const recent = allLogs().filter(l => l.kid === k.id).slice(0, 8);
+  $('#v-kid').innerHTML = `<div class="ctl" style="margin-top:18px"><button type="button" data-back>← All children</button></div>
+   <div class="hero" style="--c:${okColor(k.color)}"><span class="av">${initial(k.name)}</span><h2>${esc(k.name)}</h2><div class="bal"><strong class="num">${b}</strong><span>points</span></div></div>
+   <div class="list" style="margin-top:12px">${kidTimers(k.id).map(timerHTML).join('')}</div>
+   <div class="grid2"><div><h2>Earn</h2><div class="list">${earnRows || '<p class="mute">Nothing on the menu yet.</p>'}</div></div>
+   <div><h2>Reward shop</h2><div class="list">${rewRows || '<p class="mute">No rewards yet.</p>'}</div>
+   <h2>Lately</h2><div class="list">${recent.map(l => logRow(l, false)).join('') || '<p class="mute">Nothing yet.</p>'}</div></div></div>`;
+}
+
+function logRow(l, full) {
+  return `<div class="row"><div class="grow"><b>${esc(l.name)}</b><small>${full ? `<span class="dot" style="--c:${okColor(S.kids.get(l.kid)?.color)}"></span>${esc(kname(l.kid))} · ` : ''}${esc(KINDS[l.type] || '')}${l.cat && l.type !== 'reward' && l.type !== 'adjust' ? ' · ' + esc(l.cat) : ''}${+l.mins ? ' · ' + (+l.mins) + ' min' : ''} · ${new Date(l.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${l.pid ? ' · by ' + esc(pname(l.pid)) : ''}${l.note ? ' · “' + esc(l.note) + '”' : ''}</small></div>
+    <span class="pts ${l.pts > 0 ? 'up' : l.pts < 0 ? 'dn' : ''}">${l.pts ? fmtPts(l.pts) : '·'}</span>${full ? `<button type="button" class="x" data-dellog="${esc(l.id)}" aria-label="Delete this entry">×</button>` : ''}</div>`;
+}
+
+const histRows = () => { const k = $('#hKid').value, t = $('#hType').value; return allLogs().filter(l => (!k || l.kid === k) && (!t || l.type === t)); };
+function renderHistory() {
+  const sel = $('#hKid'), cur = sel.value, K = kids(), sig = K.map(k => k.id + k.name).join();
+  if (sel.dataset.sig !== sig && document.activeElement !== sel) { sel.innerHTML = '<option value="">Everyone</option>' + K.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join(''); sel.value = K.some(k => k.id === cur) ? cur : ''; sel.dataset.sig = sig; }
+  const R = histRows(), shown = R.slice(0, ui.hMore); let last = '', h = '';
+  for (const l of shown) { const d = dk(l.ts); if (d !== last) { last = d; h += `<p class="day">${new Date(l.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</p>`; } h += logRow(l, true); }
+  const more = R.length > shown.length ? `Show more (${R.length - shown.length})` : olderDone ? '' : 'Load older entries';
+  $('#hList').innerHTML = (h ? `<div class="list">${h}</div>` : `<p class="mute">No entries in the last ${LIVE_DAYS} days.</p>`) + (more ? `<div class="ctl"><button type="button" data-more>${more}</button></div>` : '');
+}
+
+let reportBusy = false;
+function renderReport() {
+  document.querySelectorAll('#rPeriod button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.p === ui.period));
+  const since = ui.period ? Date.now() - ui.period * DAY : 0;
+  const K = kids();
+  if (!K.length) { $('#rBody').innerHTML = '<p class="mute">Add children in Setup to see reports.</p>'; return; }
+  if (since < liveSince && (olderFrom === null || olderFrom > since)) {
+    $('#rBody').innerHTML = '<p class="mute">Loading older history…</p>';
+    if (!reportBusy) { reportBusy = true; loadSince(since).catch(fail).finally(() => { reportBusy = false; queue(); }); }
+    return;
+  }
+  $('#rBody').innerHTML = K.map(k => {
+    const L = allLogs().filter(l => l.kid === k.id && l.ts >= since);
+    let up = 0, dn = 0, pos = 0, neg = 0, mins = 0; const cat = {}, top = {}, bad = {};
+    for (const l of L) {
+      if (l.type === 'penalty') mins += +l.mins || 0;
+      if (l.type === 'reward' || l.type === 'adjust') continue;
+      const c = CATS.includes(l.cat) ? l.cat : 'Other'; cat[c] = cat[c] || [0, 0];
+      if (l.type === 'earn') { up += Math.max(0, l.pts); pos++; cat[c][1] += Math.max(0, l.pts); top[l.name] = (top[l.name] || 0) + 1; }
+      else { dn -= Math.min(0, l.pts); neg++; cat[c][0] += -Math.min(0, l.pts); bad[l.name] = (bad[l.name] || 0) + 1; }
+    }
+    const spent = -L.filter(l => l.type === 'reward').reduce((s, l) => s + l.pts, 0);
+    const mx = Math.max(1, ...Object.values(cat).flat());
+    const ratio = neg ? (pos / neg).toFixed(1).replace(/\.0$/, '') : null;
+    const tops = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n, c]) => `${esc(n)} (${c})`).join(', ') || 'none';
+    return `<div class="box" style="--c:${okColor(k.color)}"><h3><span class="dot"></span>${esc(k.name)}</h3>
+      <div class="stats"><div><strong class="up">${up ? '+' + up : 0}</strong><span>earned</span></div><div><strong class="dn">${dn ? '−' + dn : 0}</strong><span>deducted</span></div><div><strong>${spent}</strong><span>spent on rewards</span></div><div><strong>${mins}</strong><span>penalty minutes</span></div></div>
+      <div class="cat mute" style="font-weight:800"><span></span><span class="l">Deducted</span><span>Earned</span></div>
+      ${CATS.filter(c => cat[c]).map(c => `<div class="cat"><span>${c}</span><span class="l"><i style="width:${cat[c][0] / mx * 100}%"></i></span><span class="r"><i style="width:${cat[c][1] / mx * 100}%"></i></span></div><div class="cat mute" style="margin-top:-6px"><span></span><span class="l">${cat[c][0] ? '−' + cat[c][0] : ''}</span><span>${cat[c][1] ? '+' + cat[c][1] : ''}</span></div>`).join('') || '<p class="mute">No activity in this period.</p>'}
+      <p style="margin-top:8px"><b>Most often earned:</b> ${tops(top)}</p><p><b>Most often lost:</b> ${tops(bad)}</p>
+      <p class="tip">${pos + neg ? `<b>${pos}</b> positive moments and <b>${neg}</b> corrections${ratio ? ` — about <b>${ratio} to 1</b>` : ''}. ` : ''}Many parenting programs suggest aiming for at least 4 or 5 positives for every correction.</p></div>`;
+  }).join('');
+}
+
+function renderSetup() {
+  $('#sKids').innerHTML = kids().map(k => `<div class="row" style="--c:${okColor(k.color)}"><span class="dot"></span><div class="grow"><b>${esc(k.name)}</b><small>${bal(k.id)} points</small></div><button type="button" data-edit-kid="${esc(k.id)}">Edit</button></div>`).join('') || '<p class="mute">No children yet.</p>';
+  const owner = fam?.owner === uidMine();
+  $('#sParents').innerHTML = (fam?.members || []).map(id => `<div class="row"><div class="grow"><b>${esc(fam.names?.[id] || 'A parent')}</b><small>${id === uidMine() ? 'You' : 'Parent'}${id === fam.owner ? ' · family owner' : ''}</small></div>${owner && id !== uidMine() ? `<button type="button" class="danger" data-rmparent="${esc(id)}">Remove</button>` : ''}</div>`).join('');
+  document.querySelectorAll('#sTabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === ui.tab));
+  $('#sHint').textContent = { earn: 'Things children earn points for. A daily limit stops the same job being counted too often.', deduct: 'Point deductions for behavior you want less of.', penalty: 'Timed consequences. A countdown starts when you give one; points are optional.', reward: 'What points buy. Give a reward minutes to start a timer when it is redeemed, such as 30 minutes of tablet time.' }[ui.tab];
+  const I = items(ui.tab); let last = '';
+  $('#sItems').innerHTML = I.map(i => {
+    const g = i.cat !== last && ui.tab !== 'reward' ? (last = i.cat, `<p class="grp">${esc(i.cat)}</p>`) : '';
+    const who = Array.isArray(i.kids) && i.kids.length ? i.kids.map(k => esc(kname(k))).join(', ') : 'Everyone';
+    return g + `<div class="row"><div class="grow"><b>${esc(i.name)}</b><small>${who}${+i.mins ? ' · ' + (+i.mins) + ' min' : ''}${+i.limit ? ' · up to ' + (+i.limit) + '× a day' : ''}</small></div><span class="pts ${ui.tab === 'earn' ? 'up' : ui.tab === 'reward' ? '' : 'dn'}">${ui.tab === 'earn' ? '+' : ui.tab === 'reward' ? '' : (+i.pts ? '−' : '')}${clampN(i.pts, 1e5)}</span><button type="button" data-edit-item="${esc(i.id)}">Edit</button></div>`;
+  }).join('') || '<p class="mute">Nothing here yet.</p>';
+  $('#starter').hidden = !!S.items.size; $('#starter').disabled = !ready();
+  $('#deleteFam').hidden = !owner && (fam?.members || []).length > 1;
+  $('#acctInfo').textContent = me ? `Signed in as ${me.displayName || 'parent'} (${me.email}).` : '';
+}
+
+function tick() {
+  const now = Date.now();
+  document.querySelectorAll('.timer[data-end]').forEach(el => {
+    const left = +el.dataset.end - now, ms = +el.dataset.ms || 1, b = el.querySelector('.tleft'), u = el.querySelector('u');
+    if (left <= 0) { el.classList.add('done'); b.textContent = 'Done!'; u.style.width = '100%'; const x = el.querySelector('[data-tend]'); if (x) x.textContent = 'Clear'; }
+    else {
+      el.classList.remove('done'); const s = Math.ceil(left / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+      b.textContent = (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0') + ' left'; u.style.width = Math.min(100, (1 - left / ms) * 100) + '%';
+    }
+  });
+}
+setInterval(tick, 1000);
+addEventListener('online', queue); addEventListener('offline', queue);
+
+/* ---------- dialogs ---------- */
+function ask(msg, yes = 'Yes', danger) {
+  return new Promise(res => {
+    const d = $('#ask');
+    d.innerHTML = `<div class="db"><p style="font-weight:700">${esc(msg)}</p></div><div class="df"><button type="button" data-a="0">Cancel</button><button type="button" class="${danger ? 'danger' : 'primary'}" data-a="1">${esc(yes)}</button></div>`;
+    d.onclick = e => { const b = e.target.closest('[data-a]'); if (b) { d.close(); res(b.dataset.a === '1'); } };
+    d.oncancel = () => res(false); d.showModal();
+  });
+}
+// A small form dialog. fields: [{id,label,type,value,max}]; resolves to {id: value} or null.
+function form(title, fields, okText = 'Save', note = '') {
+  return new Promise(res => {
+    const d = $('#ask');
+    d.innerHTML = `<form id="qf"><div class="dh"><h2>${esc(title)}</h2><button type="button" class="x" data-c aria-label="Close">×</button></div>
+      <div class="db">${note ? `<p class="mute">${esc(note)}</p>` : ''}${fields.map(f => `<label>${esc(f.label)}<input id="q-${f.id}" type="${f.type || 'text'}" value="${esc(f.value ?? '')}" maxlength="${f.max || 60}" ${f.auto ? `autocomplete="${f.auto}"` : ''} required></label>`).join('')}<p class="err" id="qErr"></p></div>
+      <div class="df"><button type="submit" class="primary">${esc(okText)}</button></div></form>`;
+    d.onclick = e => { if (e.target.closest('[data-c]')) { d.close(); res(null); } };
+    d.oncancel = () => res(null);
+    d.querySelector('form').onsubmit = e => { e.preventDefault(); const out = {}; fields.forEach(f => out[f.id] = $('#q-' + f.id).value.trim()); d.close(); res(out); };
+    d.showModal();
+  });
+}
+
+let sheet = { type: 'earn', kids: new Set() };
+function openSheet(type, k) { sheet = { type, kids: new Set([k]) }; drawSheet(); const d = $('#sheet'); if (!d.open) d.showModal(); }
+function drawSheet() {
+  const t = sheet.type, K = kids();
+  const title = { earn: 'Earn points', deduct: 'Deduct points', penalty: 'Timed penalty', reward: 'Redeem a reward' }[t];
+  const sel = [...sheet.kids].filter(k => S.kids.has(k));
+  let last = '', rows = '';
+  for (const i of items(t).filter(i => sel.some(k => forKid(i, k)))) {
+    if (t !== 'reward' && i.cat !== last) { last = i.cat; rows += `<p class="grp">${esc(i.cat)}</p>`; }
+    const p = clampN(i.pts, 1e5), sub = []; let dis = false;
+    if (+i.mins) sub.push(i.mins + ' min timer');
+    if (+i.limit) sub.push(sel.map(k => `${sel.length > 1 ? esc(kname(k)) + ' ' : ''}${usedToday(k, i.id)}/${i.limit} today`).join(', '));
+    if (t === 'reward') { const b = bal(sel[0]); if (b < p) { dis = true; sub.push(`needs ${p - b} more`); } }
+    rows += `<button type="button" class="it" data-apply="${esc(i.id)}" ${dis ? 'disabled' : ''}><span class="grow">${esc(i.name)}${sub.length ? `<small>${sub.join(' · ')}</small>` : ''}</span><span class="pts ${t === 'earn' ? 'up' : t === 'reward' ? '' : 'dn'}">${t === 'earn' ? '+' : t === 'reward' ? '' : p ? '−' : ''}${p || ''}</span></button>`;
+  }
+  $('#sheet').innerHTML = `<div class="dh"><h2>${title}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+   <div class="db">${t === 'reward' ? '' : '<p class="mute small">Choose one or more children</p>'}<div class="chips">${K.map(k => `<button type="button" class="chip" style="--c:${okColor(k.color)}" data-chip="${esc(k.id)}" aria-pressed="${sheet.kids.has(k.id)}">${esc(k.name)}${t === 'reward' ? ' · ' + bal(k.id) : ''}</button>`).join('')}</div>
+   <div class="list">${sel.length ? (rows || '<p class="mute">Nothing on this menu yet. Add items in Setup.</p>') : '<p class="mute">Pick a child first.</p>'}</div>
+   ${t === 'reward' ? '' : `<details><summary>Something else</summary><div class="db" style="padding:8px 0 0">
+     <div class="f2"><label>What happened<input id="cName" maxlength="80" placeholder="${t === 'earn' ? 'Helped carry groceries' : t === 'deduct' ? 'Slammed a door' : 'Quiet time'}"></label>
+     <label>Points<input id="cPts" type="number" inputmode="numeric" min="0" max="1000" value="${t === 'penalty' ? 0 : 5}"></label>
+     ${t === 'penalty' ? '<label>Minutes<input id="cMins" type="number" inputmode="numeric" min="1" max="1440" value="10"></label>' : ''}</div>
+     <label>Note (optional)<input id="cNote" maxlength="140"></label>
+     <button type="button" class="primary" data-custom ${sel.length ? '' : 'disabled'}>Apply</button></div></details>`}
+   </div>`;
+}
+$('#sheet').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.close !== undefined) { $('#sheet').close(); return; }
+  if (b.dataset.chip) { const k = b.dataset.chip; if (sheet.type === 'reward') sheet.kids = new Set([k]); else sheet.kids.has(k) ? sheet.kids.delete(k) : sheet.kids.add(k); drawSheet(); return; }
+  const sel = [...sheet.kids].filter(k => S.kids.has(k)); if (!sel.length) return;
+  if (b.dataset.apply) { const it = S.items.get(b.dataset.apply); if (!it) return; apply(sel.filter(k => forKid(it, k)), it, ''); $('#sheet').close(); return; }
+  if (b.dataset.custom !== undefined) {
+    const name = $('#cName').value.trim().slice(0, 80) || { earn: 'Bonus points', deduct: 'Point deduction', penalty: 'Time-out' }[sheet.type];
+    const mins = sheet.type === 'penalty' ? Math.max(1, clampN($('#cMins')?.value, 1440)) : 0;
+    apply(sel, { type: sheet.type, name, cat: 'Other', pts: clampN($('#cPts').value, 1000), mins }, $('#cNote').value.trim().slice(0, 140));
+    $('#sheet').close();
+  }
+});
+
+function editKid(id) {
+  const k = id ? S.kids.get(id) : null, c = okColor(k?.color || COLORS[kids().length % COLORS.length]), d = $('#edit');
+  d.innerHTML = `<form id="ef"><div class="dh"><h2>${k ? 'Edit ' + esc(k.name) : 'Add a child'}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+  <div class="db"><label>Name<input id="eName" required maxlength="30" value="${esc(k?.name || '')}" autocomplete="off"></label>
+  <div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Color</p><div class="sw">${COLORS.map(x => `<label><input type="radio" name="col" value="${x}" ${x === c ? 'checked' : ''} aria-label="Color ${x}"><span style="--c:${x}"></span></label>`).join('')}</div></div>
+  <label>${k ? 'Points balance (changing it adds a correction to History)' : 'Starting points'}<input id="eBal" type="number" inputmode="numeric" value="${k ? bal(k.id) : 0}" min="-100000" max="100000"></label>
+  </div><div class="df">${k ? '<button type="button" class="danger" data-delkid>Remove child</button>' : ''}<button type="submit" class="primary">Save</button></div></form>`;
+  d.showModal();
+  d.querySelector('[data-close]').onclick = () => d.close();
+  d.querySelector('#ef').onsubmit = e => {
+    e.preventDefault();
+    const name = $('#eName').value.trim().slice(0, 30); if (!name) return;
+    const want = Math.max(-1e5, Math.min(1e5, Math.round(+$('#eBal').value || 0)));
+    const color = okColor(d.querySelector('input[name=col]:checked')?.value);
+    const b = writeBatch(db), ref = k ? doc(col('kids'), k.id) : doc(col('kids'));
+    const diff = want - (k ? bal(k.id) : 0);
+    if (k) b.update(ref, { name, color, ...(diff ? { bal: increment(diff) } : {}) });
+    else b.set(ref, { name, color, order: kids().length, bal: want, created: Date.now() });
+    if (diff) b.set(doc(col('log')), { kid: ref.id, type: 'adjust', item: '', name: k ? 'Balance corrected' : 'Starting points', cat: 'Other', pts: diff, mins: 0, note: '', ts: Date.now(), pid: uidMine() });
+    commit(b); d.close();
+  };
+  const del = d.querySelector('[data-delkid]');
+  if (del) del.onclick = async () => {
+    d.close();
+    if (!await ask(`Remove ${k.name}? Their points and timers are removed; past history entries stay.`, 'Remove', 1)) return;
+    const b = writeBatch(db); b.delete(doc(col('kids'), k.id));
+    for (const t of S.timers.values()) if (t.kid === k.id) b.delete(doc(col('timers'), t.id));
+    commit(b);
+  };
+}
+
+function editItem(id, type) {
+  const it = id ? S.items.get(id) : null; type = it?.type || type;
+  const K = kids(), d = $('#edit');
+  const noun = { earn: 'way to earn', deduct: 'deduction', penalty: 'timed penalty', reward: 'reward' }[type];
+  d.innerHTML = `<form id="ef"><div class="dh"><h2>${it ? 'Edit ' + noun : 'Add a ' + noun}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+  <div class="db"><label>Name<input id="iName" required maxlength="60" value="${esc(it?.name || '')}" autocomplete="off"></label>
+  <div class="f2">${type === 'reward' ? '' : `<label>Category<select id="iCat">${CATS.map(c => `<option ${c === (it?.cat || (type === 'penalty' ? 'Behavior' : 'Chores')) ? 'selected' : ''}>${c}</option>`).join('')}</select></label>`}
+  <label>${type === 'reward' ? 'Costs (points)' : type === 'earn' ? 'Points earned' : 'Points taken away'}<input id="iPts" type="number" inputmode="numeric" min="0" max="100000" value="${it ? clampN(it.pts, 1e5) : type === 'penalty' ? 0 : 5}"></label>
+  ${type === 'penalty' || type === 'reward' ? `<label>Timer (minutes${type === 'reward' ? ', optional' : ''})<input id="iMins" type="number" inputmode="numeric" min="0" max="1440" value="${it ? +it.mins || 0 : type === 'penalty' ? 10 : 0}"></label>` : ''}
+  ${type === 'earn' ? `<label>Times per day (0 = no limit)<input id="iLim" type="number" inputmode="numeric" min="0" max="50" value="${it ? +it.limit || 0 : 0}"></label>` : ''}</div>
+  ${K.length ? `<div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Who is it for? (none ticked = everyone)</p><div class="checks">${K.map(k => `<label><input type="checkbox" value="${esc(k.id)}" ${Array.isArray(it?.kids) && it.kids.includes(k.id) ? 'checked' : ''}>${esc(k.name)}</label>`).join('')}</div></div>` : ''}
+  </div><div class="df">${it ? '<button type="button" class="danger" data-delitem>Delete</button>' : ''}<button type="submit" class="primary">Save</button></div></form>`;
+  d.showModal();
+  d.querySelector('[data-close]').onclick = () => d.close();
+  d.querySelector('#ef').onsubmit = e => {
+    e.preventDefault();
+    const name = $('#iName').value.trim().slice(0, 60); if (!name) return;
+    const o = {
+      type, name, cat: type === 'reward' ? 'Other' : $('#iCat').value, pts: clampN($('#iPts').value, 1e5),
+      mins: $('#iMins') ? clampN($('#iMins').value, 1440) : 0, limit: $('#iLim') ? clampN($('#iLim').value, 50) : 0,
+      kids: [...d.querySelectorAll('.checks input:checked')].map(x => x.value)
+    };
+    if (type === 'penalty' && !o.mins) o.mins = 1;
+    setDoc(it ? doc(col('items'), it.id) : doc(col('items')), o).catch(fail); d.close();
+  };
+  const x = d.querySelector('[data-delitem]');
+  if (x) x.onclick = async () => { d.close(); if (await ask(`Delete “${it.name}”? Past history keeps it.`, 'Delete', 1)) deleteDoc(doc(col('items'), it.id)).catch(fail); };
+}
+
+async function loadStarter() {
+  if (!ready()) { toast('Still loading. Try again in a moment.'); return; }
+  const have = new Set([...S.items.values()].map(i => i.type + '|' + String(i.name).toLowerCase()));
+  const b = writeBatch(db); let n = 0;
+  for (const [type, name, cat, pts, mins, lim] of STARTER) {
+    if (have.has(type + '|' + name.toLowerCase())) continue;
+    b.set(doc(col('items')), { type, name, cat, pts, mins: mins || 0, limit: lim || 0, kids: [] }); n++;
+  }
+  if (n) commit(b);
+  toast('Starter menu added. Change anything in Setup.');
+}
+
+/* ---------- families & invites ---------- */
+const myName = () => (me?.displayName || me?.email?.split('@')[0] || 'Parent').slice(0, 40);
+async function createFamily(name) {
+  const ref = doc(collection(db, 'families'));
+  await setDoc(ref, { name: name.slice(0, 60), owner: uidMine(), members: [uidMine()], names: { [uidMine()]: myName() }, created: Date.now() });
+  try { localStorage.setItem('fp-family-' + uidMine(), ref.id); } catch (e) { }
+  fid = null;   // let the family listener open it
+}
+async function joinFamily(raw) {
+  const code = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 8) throw new Error('An invite code has 8 letters and numbers.');
+  const inv = await getDoc(doc(db, 'invites', code));
+  if (!inv.exists() || inv.data().expires.toMillis() < Date.now()) throw new Error('That code does not work. It may have been used already or expired. Ask for a new one.');
+  const { fid: target } = inv.data();
+  if (fams.some(f => f.id === target)) throw new Error('You are already in that family.');
+  await updateDoc(doc(db, 'families', target), { members: arrayUnion(uidMine()), ['names.' + uidMine()]: myName(), joinCode: code });
+  deleteDoc(doc(db, 'invites', code)).catch(() => { });
+  try { sessionStorage.removeItem('fp-join'); localStorage.setItem('fp-family-' + uidMine(), target); } catch (e) { }
+  fid = null;
+  return inv.data().familyName;
+}
+async function offerJoin(code) {
+  try { sessionStorage.removeItem('fp-join'); } catch (e) { }
+  if (!await ask(`Join the family with invite code ${code}?`, 'Join')) return;
+  try { const n = await joinFamily(code); toast(`You joined ${n}.`); } catch (e) { toast(e.message || 'Could not join.'); }
+}
+async function makeInvite() {
+  let code = '';
+  const r = new Uint32Array(8); crypto.getRandomValues(r);
+  for (const x of r) code += CODE_CHARS[x % CODE_CHARS.length];
+  await setDoc(doc(db, 'invites', code), { fid, familyName: fam?.name || 'Family', by: uidMine(), expires: Timestamp.fromMillis(Date.now() + 7 * DAY), created: Date.now() });
+  return code;
+}
+async function wipeFamily(id) {
+  for (const c of ['log', 'timers', 'items', 'kids']) {
+    const snap = await getDocs(collection(db, 'families', id, c));
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const b = writeBatch(db); snap.docs.slice(i, i + 400).forEach(d => b.delete(d.ref)); await b.commit();
+    }
+  }
+  await deleteDoc(doc(db, 'families', id));
+}
+async function leaveFamily(f) {
+  const others = f.members.filter(m => m !== uidMine());
+  if (!others.length) return wipeFamily(f.id);
+  const patch = { members: arrayRemove(uidMine()) };
+  if (f.owner === uidMine()) patch.owner = others[0];
+  await updateDoc(doc(db, 'families', f.id), patch);
+}
+
+/* ---------- account ---------- */
+let signup = false;
+function authMode(up) {
+  signup = up;
+  $('#authTitle').textContent = up ? 'Create your parent account' : 'Sign in';
+  $('#nameRow').hidden = !up;
+  $('#aPass').autocomplete = up ? 'new-password' : 'current-password';
+  $('#authGo').textContent = up ? 'Create account' : 'Sign in';
+  $('#authSwap').textContent = up ? 'Already have an account? Sign in' : 'New here? Create an account';
+  $('#authErr').textContent = '';
+}
+const authMsg = e => ({
+  'auth/invalid-credential': 'That email and password do not match.', 'auth/wrong-password': 'That email and password do not match.',
+  'auth/user-not-found': 'No account uses that email.', 'auth/email-already-in-use': 'An account already uses that email. Sign in instead.',
+  'auth/weak-password': 'Use a password of at least 6 characters.', 'auth/invalid-email': 'That email address does not look right.',
+  'auth/too-many-requests': 'Too many tries. Wait a few minutes and try again.', 'auth/network-request-failed': 'No internet connection.',
+  'auth/requires-recent-login': 'Please sign in again first.'
+}[e?.code] || e?.message || 'Something went wrong.');
+
+$('#authSwap').onclick = () => authMode(!signup);
+$('#authForm').onsubmit = async e => {
+  e.preventDefault();
+  const email = $('#aEmail').value.trim(), pass = $('#aPass').value, name = $('#aName').value.trim().slice(0, 40);
+  if (signup && !name) { $('#authErr').textContent = 'Please enter your name.'; return; }
+  $('#authGo').disabled = true; $('#authErr').textContent = '';
+  try {
+    if (signup) { const c = await createUserWithEmailAndPassword(auth, email, pass); await updateProfile(c.user, { displayName: name }); me = c.user; queue(); }
+    else await signInWithEmailAndPassword(auth, email, pass);
+    $('#aPass').value = '';
+  } catch (err) { $('#authErr').textContent = authMsg(err); }
+  $('#authGo').disabled = false;
+};
+$('#authReset').onclick = async () => {
+  const email = $('#aEmail').value.trim();
+  if (!email) { $('#authErr').textContent = 'Type your email above first.'; return; }
+  try { await sendPasswordResetEmail(auth, email); $('#authErr').textContent = ''; toast('If that email has an account, a reset link is on its way.'); }
+  catch (err) { $('#authErr').textContent = authMsg(err); }
+};
+$('#newFam').onsubmit = async e => { e.preventDefault(); const n = $('#fName').value.trim(); if (!n) return; try { await createFamily(n); $('#fName').value = ''; } catch (err) { fail(err); } };
+$('#joinFam').onsubmit = async e => {
+  e.preventDefault(); $('#joinErr').textContent = '';
+  try { const n = await joinFamily($('#jCode').value); $('#jCode').value = ''; toast(`You joined ${n}.`); } catch (err) { $('#joinErr').textContent = err.code ? 'That code does not work. Ask for a new one.' : err.message; }
+};
+
+/* ---------- global events ---------- */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-sheet],[data-open],[data-back],[data-do],[data-tadd],[data-tend],[data-dellog],[data-edit-kid],[data-edit-item],[data-starter],[data-more],[data-rmparent],[data-signout],[data-fam]');
+  if (!b || (b.closest('dialog') && b.dataset.fam === undefined)) return;
+  const D = b.dataset;
+  if (D.sheet) openSheet(D.sheet, D.k);
+  else if (D.open) { ui.kid = D.open; render(); scrollTo(0, 0); }
+  else if (D.back !== undefined) { ui.kid = null; render(); }
+  else if (D.do) { const it = S.items.get(D.do); if (it && ui.kid) apply([ui.kid], it, ''); }
+  else if (D.tadd) { const t = S.timers.get(D.tadd); if (t) { const over = Date.now() > tEnd(t); updateDoc(doc(col('timers'), t.id), over ? { start: Date.now(), mins: 5 } : { mins: (+t.mins || 0) + 5 }).catch(fail); } }
+  else if (D.tend) { const t = S.timers.get(D.tend); if (t && (Date.now() > tEnd(t) || await ask(`End “${t.name}” for ${kname(t.kid)} now?`, 'End now'))) deleteDoc(doc(col('timers'), t.id)).catch(fail); }
+  else if (D.dellog) { const l = allLogs().find(x => x.id === D.dellog); if (l && await ask(`Delete “${l.name}” for ${kname(l.kid)}? Their points change back.`, 'Delete', 1)) deleteEntry(l); }
+  else if (D.editKid !== undefined) editKid(D.editKid);
+  else if (D.editItem) editItem(D.editItem);
+  else if (D.starter !== undefined) loadStarter();
+  else if (D.more !== undefined) {
+    if (histRows().length > ui.hMore) ui.hMore += 200;
+    else { b.disabled = true; try { await loadOlderPage(); ui.hMore += 200; } catch (err) { fail(err); } }
+    render();
+  }
+  else if (D.rmparent) { if (await ask(`Remove ${fam.names?.[D.rmparent] || 'this parent'} from ${fam.name}? They will lose access right away.`, 'Remove', 1)) updateDoc(doc(db, 'families', fid), { members: arrayRemove(D.rmparent) }).catch(fail); }
+  else if (D.signout !== undefined) { if (await ask('Sign out on this device?', 'Sign out')) signOut(auth); }
+  else if (D.fam) { $('#ask').close(); openFamily(D.fam); fam = fams.find(f => f.id === D.fam); render(); }
+});
+document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.kh[data-open]')) { e.preventDefault(); e.target.click(); } });
+
+$('#famBtn').onclick = () => {
+  if (fams.length < 2) { location.hash = '#setup'; return; }
+  const d = $('#ask');
+  d.innerHTML = `<div class="dh"><h2>Switch family</h2><button type="button" class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button></div>
+    <div class="db list">${fams.map(f => `<button type="button" class="it" data-fam="${esc(f.id)}" ${f.id === fid ? 'aria-current="true"' : ''}><span class="grow">${esc(f.name)}${f.id === fid ? '<small>Open now</small>' : ''}</span></button>`).join('')}</div>`;
+  d.onclick = null; d.oncancel = null; d.showModal();
+};
+$('#hKid').onchange = $('#hType').onchange = () => { ui.hMore = 200; render(); };
+$('#hCopy').onclick = async () => {
+  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const csv = ['Date,Child,Kind,Item,Category,Points,Minutes,By,Note'].concat(histRows().map(l => [new Date(l.ts).toLocaleString(), kname(l.kid), KINDS[l.type] || l.type, l.name, l.cat, l.pts, l.mins || '', l.pid ? pname(l.pid) : '', l.note].map(q).join(','))).join('\n');
+  try { await navigator.clipboard.writeText(csv); toast('History copied. Paste it into a spreadsheet.'); } catch (err) { toast('Copying was blocked by the browser.'); }
+};
+$('#rPeriod').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { ui.period = +b.dataset.p; render(); } };
+$('#sTabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { ui.tab = b.dataset.t; render(); } };
+$('#addItem').onclick = () => editItem(null, ui.tab);
+$('#starter').onclick = loadStarter;
+$('#invite').onclick = async () => {
+  let code; try { code = await makeInvite(); } catch (err) { fail(err); return; }
+  const link = location.origin + location.pathname + '?join=' + code;
+  const d = $('#ask');
+  d.innerHTML = `<div class="dh"><h2>Invite a parent</h2><button type="button" class="x" data-c aria-label="Close">×</button></div>
+    <div class="db"><p>Send this code or link to the other parent. They create an account, then enter the code. It works once and expires in 7 days.</p>
+    <p class="code">${esc(code)}</p><p class="small mute" style="overflow-wrap:anywhere">${esc(link)}</p></div>
+    <div class="df"><button type="button" data-copy>Copy link</button>${navigator.share ? '<button type="button" class="primary" data-share>Share…</button>' : ''}</div>`;
+  d.onclick = async e => {
+    if (e.target.closest('[data-c]')) d.close();
+    else if (e.target.closest('[data-copy]')) { try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch (err) { toast('Copying was blocked. Write down the code instead.'); } }
+    else if (e.target.closest('[data-share]')) { try { await navigator.share({ title: 'Join our family on Family Points', text: `Join ${fam?.name || 'our family'} on Family Points with code ${code}`, url: link }); } catch (err) { } }
+  };
+  d.oncancel = null; d.showModal();
+};
+$('#renameFam').onclick = async () => { const r = await form('Rename family', [{ id: 'n', label: 'Family name', value: fam?.name }]); if (r?.n) updateDoc(doc(db, 'families', fid), { name: r.n.slice(0, 60) }).catch(fail); };
+$('#newFamBtn').onclick = async () => { const r = await form('Start another family', [{ id: 'n', label: 'Family name' }], 'Create', 'For example, a second household. Each family has its own children, menu and parents.'); if (r?.n) createFamily(r.n).catch(fail); };
+$('#joinFamBtn').onclick = async () => { const r = await form('Join another family', [{ id: 'c', label: 'Invite code', max: 8 }], 'Join'); if (r?.c) { try { toast(`You joined ${await joinFamily(r.c)}.`); } catch (err) { toast(err.code ? 'That code does not work.' : err.message); } } };
+$('#leaveFam').onclick = async () => {
+  const alone = fam.members.length === 1;
+  if (!await ask(alone ? `You are the only parent in ${fam.name}. Leaving deletes the family and all its data for good.` : `Leave ${fam.name}? You will lose access until someone invites you again.`, alone ? 'Leave and delete' : 'Leave', 1)) return;
+  try { await leaveFamily(fam); fid = null; } catch (err) { fail(err); }
+};
+$('#deleteFam').onclick = async () => {
+  if (!await ask(`Delete ${fam.name} for everyone? All children, points and history are erased for good.`, 'Delete for everyone', 1)) return;
+  try { const id = fid; stopFamily(); fid = null; await wipeFamily(id); toast('Family deleted.'); } catch (err) { fail(err); }
+};
+$('#renameMe').onclick = async () => {
+  const r = await form('Change your name', [{ id: 'n', label: 'Your name', value: me.displayName || '', max: 40 }]); if (!r?.n) return;
+  try { await updateProfile(me, { displayName: r.n }); for (const f of fams) await updateDoc(doc(db, 'families', f.id), { ['names.' + uidMine()]: r.n }); toast('Name updated.'); queue(); } catch (err) { fail(err); }
+};
+$('#deleteMe').onclick = async () => {
+  if (!await ask('Delete your account? You leave every family. Families where you are the only parent are erased for good.', 'Continue', 1)) return;
+  const r = await form('Confirm with your password', [{ id: 'p', label: 'Password', type: 'password', auto: 'current-password', max: 200 }], 'Delete my account');
+  if (!r?.p) return;
+  try {
+    await reauthenticateWithCredential(me, EmailAuthProvider.credential(me.email, r.p));
+    const list = [...fams]; stopFamily(); fid = null;
+    for (const f of list) await leaveFamily(f);
+    await deleteUser(me); toast('Your account was deleted.');
+  } catch (err) { toast(authMsg(err)); }
+};
+
+let tt;
+function toast(msg, undoFn) {
+  const t = $('#toast'); clearTimeout(tt);
+  t.innerHTML = `<span>${esc(msg)}</span>${undoFn ? '<button type="button">Undo</button>' : ''}`; t.hidden = false;
+  if (undoFn) t.querySelector('button').onclick = () => { undoFn(); t.hidden = true; };
+  tt = setTimeout(() => t.hidden = true, undoFn ? 7000 : 4500);
+}
+
+function route() { let h = location.hash.slice(1); if (!VIEWS.includes(h)) h = 'home'; if (h !== ui.view && h !== 'home') ui.kid = null; ui.view = h; queue(); }
+addEventListener('hashchange', route);
+route();
+authMode(false);
+start();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });

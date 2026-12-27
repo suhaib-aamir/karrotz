@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Family Points</title>
+<meta name="description" content="A points board for parents: reward chores, good behavior, attitude and schoolwork, take points away, run timed penalties, and let children spend points on rewards. Both parents see changes live.">
+<meta name="theme-color" content="#2f5bea">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Family Points">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<style>header{padding-top:env(safe-area-inset-top)}body{padding-bottom:env(safe-area-inset-bottom)}</style>
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <h1><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#ffc93c" d="M12 1.8l3 6.4 7 .8-5.2 4.8 1.4 6.9L12 17.2l-6.2 3.5 1.4-6.9L2 9l7-.8z"/></svg>Family Points</h1>
+    <span id="sync"></span>
+    <button id="famBtn" type="button" hidden></button>
+  </div>
+  <nav class="wrap scroll" id="nav" aria-label="Sections" hidden>
+    <a href="#home" data-v="home">Board</a>
+    <a href="#history" data-v="history">History</a>
+    <a href="#report" data-v="report">Report</a>
+    <a href="#setup" data-v="setup">Setup</a>
+  </nav>
+</header>
+
+<main class="wrap">
+  <!-- Shown when firebase-config.js has not been filled in -->
+  <section id="v-config" class="gate" hidden>
+    <h2>Almost ready</h2>
+    <p>This copy of Family Points is not connected to a Firebase project yet. Paste your project's settings into <code>firebase-config.js</code>, as the README explains.</p>
+  </section>
+
+  <section id="v-loading" class="gate"><h2>Loading…</h2></section>
+
+  <section id="v-auth" class="gate" hidden>
+    <h2 id="authTitle">Sign in</h2>
+    <p class="mute" id="authIntro">Family Points is for parents. Children don't need an account and can't open it.</p>
+    <form id="authForm" novalidate>
+      <label id="nameRow" hidden>Your name<input id="aName" autocomplete="name" maxlength="40"></label>
+      <label>Email<input id="aEmail" type="email" autocomplete="email" required></label>
+      <label>Password<input id="aPass" type="password" autocomplete="current-password" minlength="6" required></label>
+      <p class="err" id="authErr" role="alert"></p>
+      <button class="primary" type="submit" id="authGo">Sign in</button>
+    </form>
+    <p class="small"><button type="button" class="link" id="authSwap">New here? Create an account</button></p>
+    <p class="small"><button type="button" class="link" id="authReset">Forgot your password?</button></p>
+  </section>
+
+  <section id="v-nofam" class="gate" hidden>
+    <h2>Set up your family</h2>
+    <p class="mute">Start a new family board, or join the one your partner already made.</p>
+    <form id="newFam" class="box">
+      <h3>Start a new family</h3>
+      <label>Family name<input id="fName" maxlength="60" placeholder="The Rivera family" required></label>
+      <button class="primary" type="submit">Create family</button>
+    </form>
+    <p class="or">or</p>
+    <form id="joinFam" class="box">
+      <h3>Join with an invite code</h3>
+      <label>Invite code<input id="jCode" maxlength="8" autocapitalize="characters" autocomplete="off" placeholder="ABCD2345" required></label>
+      <p class="err" id="joinErr" role="alert"></p>
+      <button type="submit">Join family</button>
+    </form>
+    <p class="small"><button type="button" class="link" data-signout>Sign out</button></p>
+  </section>
+
+  <section id="v-home" hidden><div id="board"></div></section>
+  <section id="v-kid" hidden></section>
+
+  <section id="v-history" hidden>
+    <h2>History</h2>
+    <div class="ctl">
+      <label>Child<select id="hKid"><option value="">Everyone</option></select></label>
+      <label>Kind<select id="hType"><option value="">Everything</option><option value="earn">Earned</option><option value="deduct">Deductions</option><option value="penalty">Penalties</option><option value="reward">Rewards</option><option value="adjust">Adjustments</option></select></label>
+      <button id="hCopy" type="button">Copy as CSV</button>
+    </div>
+    <div id="hList"></div>
+  </section>
+
+  <section id="v-report" hidden>
+    <h2>How it's going</h2>
+    <div class="seg" id="rPeriod">
+      <button type="button" data-p="7">Last 7 days</button>
+      <button type="button" data-p="30">Last 30 days</button>
+      <button type="button" data-p="0">All time</button>
+    </div>
+    <div id="rBody" class="grid2" style="margin-top:18px"></div>
+  </section>
+
+  <section id="v-setup" hidden>
+    <h2>Setup</h2>
+    <div class="grid2">
+      <div class="box">
+        <h3>Children</h3>
+        <div id="sKids" class="list"></div>
+        <div class="ctl"><button class="primary" type="button" data-edit-kid="">Add a child</button></div>
+      </div>
+      <div class="box">
+        <h3>Parents</h3>
+        <p class="mute small">Only the parents listed here can see this family. Invite your partner with a code; it works once and expires in 7 days.</p>
+        <div id="sParents" class="list" style="margin-top:10px"></div>
+        <div class="ctl"><button class="primary" type="button" id="invite">Invite a parent</button></div>
+      </div>
+    </div>
+    <h2>Points menu</h2>
+    <div class="seg" id="sTabs">
+      <button type="button" data-t="earn">Earn</button>
+      <button type="button" data-t="deduct">Deductions</button>
+      <button type="button" data-t="penalty">Timed penalties</button>
+      <button type="button" data-t="reward">Rewards</button>
+    </div>
+    <p class="mute" id="sHint" style="margin:10px 0"></p>
+    <div id="sItems" class="list"></div>
+    <div class="ctl"><button class="primary" type="button" id="addItem">Add item</button><button type="button" id="starter">Load starter menu</button></div>
+    <div class="grid2" style="margin-top:20px">
+      <div class="box">
+        <h3>Family</h3>
+        <div class="ctl"><button type="button" id="renameFam">Rename family</button><button type="button" id="newFamBtn">Start another family</button><button type="button" id="joinFamBtn">Join another family</button></div>
+        <div class="ctl"><button type="button" class="danger" id="leaveFam">Leave this family</button><button type="button" class="danger" id="deleteFam">Delete this family</button></div>
+      </div>
+      <div class="box">
+        <h3>Your account</h3>
+        <p class="mute small" id="acctInfo"></p>
+        <div class="ctl"><button type="button" id="renameMe">Change your name</button><button type="button" data-signout>Sign out</button><button type="button" class="danger" id="deleteMe">Delete account</button></div>
+        <p class="mute small">Your family's data is stored in Google Firebase and only the parents in your family can read it. Deleting a family or your account erases it.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="sheet"></dialog>
+<dialog id="edit"></dialog>
+<dialog id="ask"></dialog>
+<div id="toast" hidden></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

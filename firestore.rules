@@ -1,0 +1,108 @@
+rules_version = '2';
+
+// Family Points security rules.
+// Every family is a document in /families. Only the parents listed in its
+// `members` array can read or change it or anything stored under it.
+// Children have no accounts and no access.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function family(fid) {
+      return get(/databases/$(database)/documents/families/$(fid));
+    }
+    function isMember(fid) {
+      return signedIn() && request.auth.uid in family(fid).data.members;
+    }
+    function shortText(v, max) {
+      return v is string && v.size() > 0 && v.size() <= max;
+    }
+
+    // A parent already in the family renames it, updates their own display
+    // name, leaves, or (owner only) removes another parent or hands over
+    // ownership. Nobody is added this way.
+    function memberUpdate() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let me = request.auth.uid;
+      let removed = before.members.removeAll(after.members);
+      return me in before.members
+        && after.diff(before).affectedKeys().hasOnly(['name', 'names', 'members', 'owner'])
+        && shortText(after.name, 60)
+        && after.members.hasOnly(before.members)
+        && after.members.size() > 0
+        && (removed.size() == 0 || me == before.owner || removed == [me])
+        && (after.owner == before.owner || me == before.owner)
+        && after.owner in after.members
+        && after.names.diff(before.names).affectedKeys().hasOnly([me]);
+    }
+
+    // A signed-in parent joins with a valid, unexpired invite code for this
+    // family, adding only themselves.
+    function joinUpdate(fid) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let me = request.auth.uid;
+      return !(me in before.members)
+        && after.joinCode is string
+        && after.diff(before).affectedKeys().hasOnly(['members', 'names', 'joinCode'])
+        && after.members == before.members.concat([me])
+        && after.names.diff(before.names).affectedKeys().hasOnly([me])
+        && before.members.size() < 8
+        && get(/databases/$(database)/documents/invites/$(after.joinCode)).data.fid == fid
+        && get(/databases/$(database)/documents/invites/$(after.joinCode)).data.expires > request.time;
+    }
+
+    match /families/{fid} {
+      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      // A family is found with: where('members', 'array-contains', uid)
+      allow list: if signedIn() && request.auth.uid in resource.data.members;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['name', 'owner', 'members', 'names', 'created'])
+        && request.resource.data.members == [request.auth.uid]
+        && request.resource.data.owner == request.auth.uid
+        && shortText(request.resource.data.name, 60)
+        && request.resource.data.names.keys().hasOnly([request.auth.uid]);
+
+      allow update: if signedIn() && (memberUpdate() || joinUpdate(fid));
+
+      allow delete: if signedIn()
+        && (request.auth.uid == resource.data.owner || resource.data.members == [request.auth.uid]);
+
+      // Children, the points menu, history and timers.
+      match /{col}/{id} {
+        allow read: if isMember(fid);
+        allow delete: if isMember(fid);
+        allow create, update: if isMember(fid)
+          && col in ['kids', 'items', 'log', 'timers']
+          && request.resource.data.keys().size() <= 20
+          && (col != 'log' || request.resource.data.pid == request.auth.uid
+              || (resource != null && resource.data.pid == request.resource.data.pid));
+      }
+    }
+
+    // Invite codes. Anyone signed in can look up one code they were given
+    // (the code itself is the secret), but nobody can list them.
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && code.size() == 8
+        && request.resource.data.keys().hasOnly(['fid', 'familyName', 'by', 'expires', 'created'])
+        && request.resource.data.by == request.auth.uid
+        && isMember(request.resource.data.fid)
+        && request.resource.data.expires is timestamp
+        && request.resource.data.expires < request.time + duration.value(8, 'd');
+      allow delete: if signedIn() && isMember(resource.data.fid);
+      allow update: if false;
+    }
+
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
