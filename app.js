@@ -1,4 +1,4 @@
-// Karrotz (Bless Your Child with Rewards): a points board for parents, on Firebase.
+// Karrotz (Your Everyday Rewards): a points board for parents, on Firebase.
 // Data layout (see firestore.rules for who can do what):
 //   families/{fid}            name, owner, members[uid], names{uid: name}
 //   families/{fid}/kids/{id}   name, color, order, bal (running point balance)
@@ -38,15 +38,42 @@ const STARTER = [
   ['reward', 'Tablet time', 'Other', 20, 30], ['reward', 'Stay up late', 'Other', 30, 30], ['reward', 'Pick dinner', 'Other', 25, 0], ['reward', 'Choose the family movie', 'Other', 40, 0], ['reward', 'Trip to the park', 'Other', 50, 0], ['reward', 'Small toy or treat', 'Other', 60, 0], ['reward', '$5 to spend', 'Other', 100, 0], ['reward', 'Sleepover with a friend', 'Other', 150, 0]
 ];
 
-// Activity groups: [name, [[activity, points], ...]]. Positive points add (green), negative take away (red).
-const STARTER_GROUPS = [
-  ['Online classes', [['On time and ready', 2], ['Disciplined', 2], ['Obedient to the teacher', 2], ['Paid attention', 2], ['Respectful', 2], ['Participated', 2], ['Finished class work', 3],
-    ['Late to class', -2], ['Not paying attention', -2], ['Disobedient', -3], ['Disrespectful', -3], ['Off-task or playing', -2], ['Left class without asking', -3]]],
-  ['Morning routine', [['Woke up on time', 2], ['Brushed teeth', 1], ['Got dressed', 1], ['Made bed', 1], ['Ready without reminders', 3], ['Needed many reminders', -2], ['Complained or whined', -1]]],
-  ['Homework time', [['Started without reminders', 3], ['Focused the whole time', 3], ['Neat work', 2], ['Asked for help nicely', 1], ['Rushed or careless', -2], ['Distracted by screens', -2], ['Refused to start', -3]]],
-  ['Mealtime', [['Came when called', 1], ['Good table manners', 2], ['Finished the plate', 2], ['Helped clear the table', 2], ['Complained about food', -1], ['Left without asking', -1]]],
-  ['Bedtime', [['In bed on time', 3], ['Brushed teeth', 1], ['Tidied up first', 1], ['Stalling', -1], ['Got out of bed', -2]]]
+// Activity library: ready-made groups parents can add and then change.
+// [name, description, [[activity, points], ...]]. Positive points add (green), negative take away (red).
+const LIBRARY = [
+  ['Online classes', 'Live lessons on a laptop or tablet', [['On time and ready', 2], ['Disciplined', 2], ['Obedient to the teacher', 2], ['Paid attention', 2], ['Respectful', 2], ['Participated', 2], ['Finished class work', 3],
+    ['Late to class', -2], ['Not paying attention', -2], ['Disobedient', -3], ['Disrespectful', -3], ['Off-task or playing', -2], ['Camera off without permission', -2], ['Left class without asking', -3]]],
+  ['School day', 'Behavior and effort at school', [['Good report from the teacher', 5], ['Completed class work', 3], ['Followed school rules', 2], ['Helped a classmate', 2], ['Packed school bag the night before', 1], ['Brought homework home', 2],
+    ['Note from the teacher about behavior', -5], ['Forgot homework', -2], ['Late for school', -2], ['Rude to a teacher', -4], ['Fighting at school', -5]]],
+  ['Homework time', 'After-school study', [['Started without reminders', 3], ['Focused the whole time', 3], ['Neat work', 2], ['Checked own work', 2], ['Asked for help nicely', 1],
+    ['Rushed or careless', -2], ['Distracted by screens', -2], ['Refused to start', -3], ['Copied answers', -4]]],
+  ['Reading and learning', 'Reading, practice and curiosity', [['Read for 20 minutes', 3], ['Finished a book', 10], ['Practiced math', 2], ['Practiced handwriting', 2], ['Learned something new and shared it', 2], ['Memorized a lesson', 4],
+    ['Refused to read', -2], ['Rushed through practice', -1]]],
+  ['Morning routine', 'Getting ready for the day', [['Woke up on time', 2], ['Brushed teeth', 1], ['Got dressed', 1], ['Made bed', 1], ['Ate breakfast', 1], ['Ready without reminders', 3],
+    ['Needed many reminders', -2], ['Complained or whined', -1], ['Made everyone late', -3]]],
+  ['Bedtime', 'The evening wind-down', [['In bed on time', 3], ['Brushed teeth', 1], ['Pajamas on without reminders', 1], ['Tidied up first', 1], ['Stayed in bed', 2],
+    ['Stalling', -1], ['Got out of bed', -2], ['Argued about bedtime', -2]]],
+  ['Mealtime', 'Manners at the table', [['Came when called', 1], ['Good table manners', 2], ['Tried a new food', 2], ['Finished the plate', 2], ['Helped set or clear the table', 2],
+    ['Complained about food', -1], ['Played with food', -1], ['Left without asking', -1]]],
+  ['Chores', 'Helping around the house', [['Made bed', 1], ['Tidied bedroom', 3], ['Put laundry away', 2], ['Helped with dishes', 2], ['Took out the trash', 2], ['Fed the pet', 1], ['Helped without being asked', 3],
+    ['Left a mess', -2], ['Refused a chore', -3], ['Did a chore carelessly', -1]]],
+  ['Screen time', 'Phones, tablets, TV and games', [['Turned off screens when asked', 3], ['Stayed within the time limit', 2], ['Watched only allowed shows', 2], ['Chose to play outside instead', 2],
+    ['Screens without permission', -4], ['Argued about turning off', -2], ['Device in bed at night', -5]]],
+  ['Siblings and kindness', 'Getting along with others', [['Shared toys', 2], ['Helped a sibling', 2], ['Played nicely together', 2], ['Said sorry and meant it', 2], ['Kind words', 1],
+    ['Hitting or pushing', -5], ['Teasing or name-calling', -3], ['Grabbing toys', -2], ['Leaving someone out', -2]]],
+  ['Manners and respect', 'Everyday attitude', [['Said please and thank you', 1], ['Listened the first time', 2], ['Polite to guests', 2], ['Used a calm voice', 2], ['Told the truth', 4], ['Greeted elders respectfully', 2],
+    ['Talking back', -3], ['Yelling', -2], ['Lying', -5], ['Interrupting', -1], ['Eye-rolling or attitude', -2]]],
+  ['Outings and car rides', 'Shops, visits and trips', [['Stayed close in public', 2], ['Calm in the car', 2], ['Polite in shops', 2], ['Waited patiently', 2], ['Good guest at a visit', 3],
+    ['Tantrum in public', -4], ['Ran off', -5], ['Begged for things', -2], ['Fighting in the car', -3]]],
+  ['Health and hygiene', 'Looking after their body', [['Brushed teeth', 1], ['Washed hands', 1], ['Bath or shower without fuss', 2], ['Ate vegetables', 2], ['Drank water', 1], ['Played outside or exercised', 2],
+    ['Skipped brushing', -2], ['Snacks without asking', -2]]],
+  ['Prayer and faith time', 'Prayer, religious class or study', [['On time for prayer', 3], ['Prayed calmly and attentively', 2], ['Memorized a new lesson or verse', 5], ['Listened respectfully', 2], ['Practiced reading', 3],
+    ['Missed prayer', -2], ['Playing during prayer', -2], ['Disrespectful in class', -3]]],
+  ['Sports and practice', 'Sports, music and other practice', [['Went to practice', 2], ['Practiced at home', 3], ['Good sportsmanship', 3], ['Tried their best', 2], ['Encouraged a teammate', 2],
+    ['Poor sportsmanship', -3], ['Skipped practice', -2], ['Gave up early', -1]]]
 ];
+const LIB_ACTS = [...new Set(LIBRARY.flatMap(g => g[2].map(a => a[0])))].sort();
+const CURRENCIES = ['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'NZD', 'PKR', 'INR', 'SAR', 'AED', 'QAR', 'KWD', 'MYR', 'SGD', 'TRY', 'EGP', 'ZAR', 'NGN', 'BDT', 'IDR'];
 
 /* ---------- state ---------- */
 const S = { kids: new Map(), items: new Map(), log: new Map(), timers: new Map() };
@@ -66,7 +93,17 @@ const okColor = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : COLORS[0];
 const kids = () => [...S.kids.values()].sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)));
 const groups = () => [...S.items.values()].filter(i => i.type === 'group').sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)));
 const gActs = g => Array.isArray(g?.acts) ? g.acts.filter(a => a && a.id && +a.pts) : [];
-const menuSize = () => [...S.items.values()].filter(i => i.type !== 'group').length;
+const menuSize = () => [...S.items.values()].filter(i => ['earn', 'deduct', 'penalty', 'reward'].includes(i.type)).length;
+// Point value: stored as items/settings {type:'settings', per (money for one point), cur (currency code)}.
+const settings = () => S.items.get('settings') || {};
+const okCur = c => CURRENCIES.includes(c) ? c : 'USD';
+function money(pts) {
+  const st = settings(), per = +st.per;
+  if (!(per > 0)) return '';
+  const v = pts * per;
+  try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: okCur(st.cur) }).format(v); } catch (e) { return v.toFixed(2); }
+}
+const moneyTag = pts => { const m = money(pts); return m ? `<span class="money">${esc(m)}</span>` : ''; };
 const actId = () => Math.random().toString(36).slice(2, 10);
 const items = t => [...S.items.values()].filter(i => i.type === t).sort((a, b) => CATS.indexOf(a.cat) - CATS.indexOf(b.cat) || (a.pts || 0) - (b.pts || 0) || String(a.name).localeCompare(String(b.name)));
 const forKid = (i, k) => !Array.isArray(i.kids) || !i.kids.length || i.kids.includes(k);
@@ -274,7 +311,7 @@ function renderBoard() {
     return `<article class="kid" style="--c:${okColor(k.color)}">
       <div class="kh" data-open="${id}" role="button" tabindex="0" aria-label="Open ${esc(k.name)}'s page"><span class="av">${initial(k.name)}</span>
         <div><h3>${esc(k.name)}</h3><p class="mute">Today <b class="up">+${t.up}</b> <b class="dn">−${t.dn}</b></p></div>
-        <div class="bal"><strong class="num">${b}</strong><span>points</span></div></div>
+        <div class="bal"><strong class="num">${b}</strong><span>points</span>${moneyTag(b)}</div></div>
       <div class="kb">${kidTimers(k.id).map(timerHTML).join('')}${nextGoal(k.id, b)}
       ${groupBtns(k.id)}
       <div class="acts">
@@ -300,12 +337,12 @@ function renderKid() {
   }).join('');
   const rewRows = items('reward').filter(i => forKid(i, k.id)).map(i => {
     const c = clampN(i.pts, 1e5), can = b >= c;
-    return `<div class="row"><div class="grow"><b>${esc(i.name)}</b><small>${+i.mins ? i.mins + ' minutes · ' : ''}${can ? 'Has enough points' : (c - b) + ' more points'}</small><div class="bar"><i><u style="width:${c ? Math.min(100, Math.max(0, b / c * 100)) : 100}%"></u></i></div></div><span class="pts">${c}</span>
+    return `<div class="row"><div class="grow"><b>${esc(i.name)}</b><small>${money(c) ? esc(money(c)) + ' · ' : ''}${+i.mins ? i.mins + ' minutes · ' : ''}${can ? 'Has enough points' : (c - b) + ' more points'}</small><div class="bar"><i><u style="width:${c ? Math.min(100, Math.max(0, b / c * 100)) : 100}%"></u></i></div></div><span class="pts">${c}</span>
     <button type="button" data-do="${esc(i.id)}" ${!can ? 'disabled' : ''}>Redeem</button></div>`;
   }).join('');
   const recent = allLogs().filter(l => l.kid === k.id).slice(0, 8);
   $('#v-kid').innerHTML = `<div class="ctl" style="margin-top:18px"><button type="button" data-back>← All children</button></div>
-   <div class="hero" style="--c:${okColor(k.color)}"><span class="av">${initial(k.name)}</span><h2>${esc(k.name)}</h2><div class="bal"><strong class="num">${b}</strong><span>points</span></div></div>
+   <div class="hero" style="--c:${okColor(k.color)}"><span class="av">${initial(k.name)}</span><h2>${esc(k.name)}</h2><div class="bal"><strong class="num">${b}</strong><span>points</span>${moneyTag(b)}</div></div>
    <div class="list" style="margin-top:12px">${kidTimers(k.id).map(timerHTML).join('')}</div>
    ${groupBtns(k.id) ? `<h2>Activity groups</h2>${groupBtns(k.id)}` : ''}
    <div class="grid2"><div><h2>Earn</h2><div class="list">${earnRows || '<p class="mute">Nothing on the menu yet.</p>'}</div></div>
@@ -354,6 +391,7 @@ function renderReport() {
     const ratio = neg ? (pos / neg).toFixed(1).replace(/\.0$/, '') : null;
     const tops = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n, c]) => `${esc(n)} (${c})`).join(', ') || 'none';
     return `<div class="box" style="--c:${okColor(k.color)}"><h3><span class="dot"></span>${esc(k.name)}</h3>
+      ${money(1) ? `<p class="mute small" style="margin:-4px 0 8px">Balance ${bal(k.id)} points, worth ${esc(money(bal(k.id)))}. In this period: earned ${esc(money(up))}, lost ${esc(money(dn))}.</p>` : ''}
       <div class="stats"><div><strong class="up">${up ? '+' + up : 0}</strong><span>earned</span></div><div><strong class="dn">${dn ? '−' + dn : 0}</strong><span>deducted</span></div><div><strong>${spent}</strong><span>spent on rewards</span></div><div><strong>${mins}</strong><span>penalty minutes</span></div></div>
       <div class="cat mute" style="font-weight:800"><span></span><span class="l">Deducted</span><span>Earned</span></div>
       ${[...CATS.filter(c => cat[c]), ...Object.keys(cat).filter(c => !CATS.includes(c)).sort()].map(c => `<div class="cat"><span>${esc(c)}</span><span class="l"><i style="width:${cat[c][0] / mx * 100}%"></i></span><span class="r"><i style="width:${cat[c][1] / mx * 100}%"></i></span></div><div class="cat mute" style="margin-top:-6px"><span></span><span class="l">${cat[c][0] ? '−' + cat[c][0] : ''}</span><span>${cat[c][1] ? '+' + cat[c][1] : ''}</span></div>`).join('') || '<p class="mute">No activity in this period.</p>'}
@@ -363,7 +401,7 @@ function renderReport() {
 }
 
 function renderSetup() {
-  $('#sKids').innerHTML = kids().map(k => `<div class="row" style="--c:${okColor(k.color)}"><span class="dot"></span><div class="grow"><b>${esc(k.name)}</b><small>${bal(k.id)} points</small></div><button type="button" data-edit-kid="${esc(k.id)}">Edit</button></div>`).join('') || '<p class="mute">No children yet.</p>';
+  $('#sKids').innerHTML = kids().map(k => `<div class="row" style="--c:${okColor(k.color)}"><span class="dot"></span><div class="grow"><b>${esc(k.name)}</b><small>${bal(k.id)} points${money(bal(k.id)) ? ' · ' + esc(money(bal(k.id))) : ''}</small></div><button type="button" data-edit-kid="${esc(k.id)}">Edit</button></div>`).join('') || '<p class="mute">No children yet.</p>';
   const owner = fam?.owner === uidMine();
   $('#sParents').innerHTML = (fam?.members || []).map(id => `<div class="row"><div class="grow"><b>${esc(fam.names?.[id] || 'A parent')}</b><small>${id === uidMine() ? 'You' : 'Parent'}${id === fam.owner ? ' · family owner' : ''}</small></div>${owner && id !== uidMine() ? `<button type="button" class="danger" data-rmparent="${esc(id)}">Remove</button>` : ''}</div>`).join('');
   document.querySelectorAll('#sTabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === ui.tab));
@@ -384,6 +422,10 @@ function renderSetup() {
       <button type="button" data-edit-group="${esc(g.id)}">Edit</button></div>`;
   }).join('') || '<p class="mute">No groups yet. Add one, or load the starter groups and change them to suit your family.</p>';
   $('#starterGroups').disabled = !ready();
+  const st = settings(), cs = $('#vCur');
+  if (!cs.options.length) cs.innerHTML = CURRENCIES.map(c => `<option>${c}</option>`).join('');
+  if (!$('#valForm').contains(document.activeElement)) { cs.value = okCur(st.cur); $('#vPer').value = +st.per > 0 ? +st.per : ''; }
+  valPreview();
   $('#deleteFam').hidden = !owner && (fam?.members || []).length > 1;
   $('#acctInfo').textContent = me ? `Signed in as ${me.displayName || 'parent'} (${me.email}).` : '';
 }
@@ -437,12 +479,17 @@ function drawSheet() {
     const p = clampN(i.pts, 1e5), sub = []; let dis = false;
     if (+i.mins) sub.push(i.mins + ' min timer');
     if (+i.limit) sub.push(sel.map(k => `${sel.length > 1 ? esc(kname(k)) + ' ' : ''}${usedToday(k, i.id)}/${i.limit} today`).join(', '));
-    if (t === 'reward') { const b = bal(sel[0]); if (b < p) { dis = true; sub.push(`needs ${p - b} more`); } }
+    if (t === 'reward') { if (money(p)) sub.push(money(p)); const b = bal(sel[0]); if (b < p) { dis = true; sub.push(`needs ${p - b} more`); } }
     rows += `<button type="button" class="it" data-apply="${esc(i.id)}" ${dis ? 'disabled' : ''}><span class="grow">${esc(i.name)}${sub.length ? `<small>${sub.join(' · ')}</small>` : ''}</span><span class="pts ${t === 'earn' ? 'up' : t === 'reward' ? '' : 'dn'}">${t === 'earn' ? '+' : t === 'reward' ? '' : p ? '−' : ''}${p || ''}</span></button>`;
   }
   $('#sheet').innerHTML = `<div class="dh"><h2>${title}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
    <div class="db">${t === 'reward' ? '' : '<p class="mute small">Choose one or more children</p>'}<div class="chips">${K.map(k => `<button type="button" class="chip" style="--c:${okColor(k.color)}" data-chip="${esc(k.id)}" aria-pressed="${sheet.kids.has(k.id)}">${esc(k.name)}${t === 'reward' ? ' · ' + bal(k.id) : ''}</button>`).join('')}</div>
    <div class="list">${sel.length ? (rows || '<p class="mute">Nothing on this menu yet. Add items in Setup.</p>') : '<p class="mute">Pick a child first.</p>'}</div>
+   ${t === 'reward' && money(1) && sel.length ? `<details><summary>Pay out in money</summary><div class="db" style="padding:8px 0 0">
+     <p class="mute small">Swap points for money: the points come off ${esc(kname(sel[0]))}'s balance and History shows the amount paid.</p>
+     <div class="f2"><label>Points to pay out<input id="cashPts" type="number" inputmode="numeric" min="1" max="${Math.max(0, bal(sel[0]))}" value="${Math.max(0, bal(sel[0]))}"></label>
+     <p class="pts" id="cashAmt" style="align-self:end;margin:0 0 8px">${esc(money(Math.max(0, bal(sel[0]))))}</p></div>
+     <button type="button" class="primary" data-cash ${bal(sel[0]) > 0 ? '' : 'disabled'}>Pay out</button></div></details>` : ''}
    ${t === 'reward' ? '' : `<details><summary>Something else</summary><div class="db" style="padding:8px 0 0">
      <div class="f2"><label>What happened<input id="cName" maxlength="80" placeholder="${t === 'earn' ? 'Helped carry groceries' : t === 'deduct' ? 'Slammed a door' : 'Quiet time'}"></label>
      <label>Points<input id="cPts" type="number" inputmode="numeric" min="0" max="1000" value="${t === 'penalty' ? 0 : 5}"></label>
@@ -451,12 +498,19 @@ function drawSheet() {
      <button type="button" class="primary" data-custom ${sel.length ? '' : 'disabled'}>Apply</button></div></details>`}
    </div>`;
 }
+$('#sheet').addEventListener('input', e => { if (e.target.id === 'cashPts') $('#cashAmt').textContent = money(clampN(e.target.value, 1e5)); });
 $('#sheet').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.close !== undefined) { $('#sheet').close(); return; }
   if (b.dataset.chip) { const k = b.dataset.chip; if (sheet.type === 'reward') sheet.kids = new Set([k]); else sheet.kids.has(k) ? sheet.kids.delete(k) : sheet.kids.add(k); drawSheet(); return; }
   const sel = [...sheet.kids].filter(k => S.kids.has(k)); if (!sel.length) return;
   if (b.dataset.apply) { const it = S.items.get(b.dataset.apply); if (!it) return; apply(sel.filter(k => forKid(it, k)), it, ''); $('#sheet').close(); return; }
+  if (b.dataset.cash !== undefined) {
+    const k = sel[0], p = Math.min(Math.max(0, bal(k)), clampN($('#cashPts').value, 1e5));
+    if (!p) return;
+    apply([k], { type: 'reward', name: 'Paid out ' + money(p), cat: 'Other', pts: p }, '');
+    $('#sheet').close(); return;
+  }
   if (b.dataset.custom !== undefined) {
     const name = $('#cName').value.trim().slice(0, 80) || { earn: 'Bonus points', deduct: 'Point deduction', penalty: 'Time-out' }[sheet.type];
     const mins = sheet.type === 'penalty' ? Math.max(1, clampN($('#cMins')?.value, 1440)) : 0;
@@ -516,7 +570,7 @@ function editGroup(id) {
   const drawRows = () => {
     d.querySelector('#gRows').innerHTML = rows.map((a, i) => `<div class="gr ${a.pts > 0 ? 'pos' : 'neg'}">
       <button type="button" class="sgn" data-s="${a.pts > 0 ? 1 : 0}" data-flip="${i}" aria-label="${a.pts > 0 ? 'Positive: tap to make negative' : 'Negative: tap to make positive'}">${a.pts > 0 ? '+' : '−'}</button>
-      <input data-n maxlength="50" value="${esc(a.name)}" placeholder="${a.pts > 0 ? 'Paid attention' : 'Not paying attention'}" aria-label="Activity name">
+      <input data-n maxlength="50" list="libActs" value="${esc(a.name)}" placeholder="${a.pts > 0 ? 'Paid attention' : 'Not paying attention'}" aria-label="Activity name">
       <input data-p type="number" inputmode="numeric" min="1" max="10000" value="${Math.abs(+a.pts) || 1}" aria-label="Points">
       <button type="button" class="x" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Move up">↑</button>
       <button type="button" class="x" data-rm="${i}" aria-label="Remove activity">×</button></div>`).join('') || '<p class="mute">No activities yet.</p>';
@@ -525,7 +579,7 @@ function editGroup(id) {
   <div class="db"><label>Group name<input id="gName" required maxlength="40" value="${esc(g?.name || '')}" placeholder="Online classes" autocomplete="off"></label>
   ${K.length ? `<div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Who is it for? (none ticked = everyone)</p><div class="checks">${K.map(k => `<label><input type="checkbox" value="${esc(k.id)}" ${Array.isArray(g?.kids) && g.kids.includes(k.id) ? 'checked' : ''}>${esc(k.name)}</label>`).join('')}</div></div>` : ''}
   <div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Activities: <span class="gup">+ green adds points</span>, <span class="dn">− red takes points away</span>. Tap the sign to switch.</p>
-  <div id="gRows" class="list"></div>
+  <div id="gRows" class="list"></div><datalist id="libActs">${LIB_ACTS.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
   <div class="ctl"><button type="button" class="gaddp" data-add="1">+ Positive activity</button><button type="button" class="gaddn" data-add="-1">− Negative activity</button></div></div>
   <p class="err" id="gErr"></p>
   </div><div class="df">${g ? '<button type="button" class="danger" data-delgroup>Delete group</button>' : ''}<button type="submit" class="primary">Save</button></div></form>`;
@@ -563,16 +617,34 @@ function moveGroup(id, dir) {
   G.forEach((g, n) => { if ((+g.order || 0) !== n) b.update(doc(col('items'), g.id), { order: n }); });
   commit(b);
 }
-function loadStarterGroups() {
+function openLibrary() {
   if (!ready()) { toast('Still loading. Try again in a moment.'); return; }
-  const have = new Set(groups().map(g => String(g.name).toLowerCase()));
-  const b = writeBatch(db); let n = groups().length, added = 0;
-  for (const [name, acts] of STARTER_GROUPS) {
-    if (have.has(name.toLowerCase())) continue;
-    b.set(doc(col('items')), { type: 'group', name, order: n++, kids: [], acts: acts.map(([an, pts]) => ({ id: actId(), name: an, pts })) }); added++;
-  }
-  if (added) commit(b);
-  toast(added ? 'Starter groups added. Change anything in Setup.' : 'You already have the starter groups.');
+  const have = new Set(groups().map(g => String(g.name).toLowerCase())), d = $('#edit');
+  d.innerHTML = `<form id="ef"><div class="dh"><h2>Activity library</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+  <div class="db"><p class="mute">Tick the groups you want, then add them. Each comes with <span class="gup">green activities that add points</span> and <span class="dn">red ones that take points away</span>. You can change names, points and activities afterwards.</p>
+  <div class="list">${LIBRARY.map(([name, about, acts], i) => {
+    const got = have.has(name.toLowerCase());
+    return `<div class="lib"><label class="libh"><input type="checkbox" value="${i}" ${got ? 'disabled' : ''}><span class="grow"><b>${esc(name)}</b><small>${esc(about)}${got ? ' · already added' : ''}</small></span></label>
+      <div class="libacts">${acts.map(([an, p]) => `<span class="${p > 0 ? 'lp' : 'ln'}">${esc(an)} ${fmtPts(p)}</span>`).join('')}</div></div>`;
+  }).join('')}</div><p class="err" id="lErr"></p></div>
+  <div class="df"><button type="submit" class="primary">Add selected groups</button></div></form>`;
+  d.showModal();
+  d.querySelector('[data-close]').onclick = () => d.close();
+  d.querySelector('#ef').onsubmit = e => {
+    e.preventDefault();
+    const pick = [...d.querySelectorAll('.libh input:checked')].map(x => LIBRARY[+x.value]);
+    if (!pick.length) { $('#lErr').textContent = 'Tick at least one group.'; return; }
+    const b = writeBatch(db); let n = groups().length;
+    for (const [name, , acts] of pick) b.set(doc(col('items')), { type: 'group', name, order: n++, kids: [], acts: acts.map(([an, pts]) => ({ id: actId(), name: an, pts })) });
+    commit(b); d.close();
+    toast(`${pick.length} group${pick.length > 1 ? 's' : ''} added. Change anything in Setup.`);
+  };
+}
+function valPreview() {
+  const per = +$('#vPer').value, cur = okCur($('#vCur').value);
+  let txt = 'Leave the value empty to show points only.';
+  if (per > 0) { try { const f = new Intl.NumberFormat(undefined, { style: 'currency', currency: cur }); txt = `1 point = ${f.format(per)} · 100 points = ${f.format(per * 100)} · 1,000 points = ${f.format(per * 1000)}`; } catch (e) { } }
+  $('#vPrev').textContent = txt;
 }
 
 function editKid(id) {
@@ -788,7 +860,14 @@ $('#sTabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { ui
 $('#addItem').onclick = () => editItem(null, ui.tab);
 $('#starter').onclick = loadStarter;
 $('#addGroup').onclick = () => editGroup(null);
-$('#starterGroups').onclick = loadStarterGroups;
+$('#starterGroups').onclick = openLibrary;
+$('#valForm').oninput = valPreview;
+$('#valForm').onsubmit = e => {
+  e.preventDefault();
+  const per = Math.max(0, Math.min(1e6, +$('#vPer').value || 0)), cur = okCur($('#vCur').value);
+  setDoc(doc(col('items'), 'settings'), { type: 'settings', per: Math.round(per * 1e6) / 1e6, cur }).catch(fail);
+  toast(per > 0 ? 'Point value saved. Balances now show their money value.' : 'Point value cleared. Only points are shown.');
+};
 $('#invite').onclick = async () => {
   let code; try { code = await makeInvite(); } catch (err) { fail(err); return; }
   const link = location.origin + location.pathname + '?join=' + code;

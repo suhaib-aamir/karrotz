@@ -173,3 +173,12 @@ details summary{cursor:pointer;font-weight:800;min-height:32px}
 .gr.neg input[data-n]{border-color:color-mix(in srgb,var(--coral) 45%,var(--line))}
 .gaddp{background:var(--greenbg);color:var(--green)}
 .gaddn{background:var(--coralbg);color:var(--coral)}
+.money{display:block;font-weight:800;font-size:13px;color:var(--green)}
+.lib{border:2px solid var(--line);border-radius:14px;padding:10px 12px}
+.libh{display:flex;flex-direction:row;align-items:center;gap:10px;font-weight:400}
+.libh input{width:22px;height:22px;min-height:0;flex:none}
+.libh small{display:block;color:var(--mute);font-size:13px}
+.libacts{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+.libacts span{font-size:12px;font-weight:800;border-radius:99px;padding:2px 8px}
+.libacts .lp{background:var(--greenbg);color:var(--green)}
+.libacts .ln{background:var(--coralbg);color:var(--coral)}

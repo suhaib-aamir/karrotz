@@ -1,7 +1,7 @@
 {
   "name": "karrotz",
   "version": "1.0.0",
-  "description": "Karrotz: Bless Your Child with Rewards. A points, chores and consequences board for parents",
+  "description": "Karrotz: Your Everyday Rewards. A points, chores and consequences board for parents",
   "scripts": {
     "build:firebase": "esbuild src/firebase-entry.js --bundle --format=esm --minify --outfile=vendor/firebase.js",
     "emulators": "firebase emulators:start --project demo-karrotz",

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Karrotz</title>
-<meta name="description" content="Karrotz: Bless Your Child with Rewards. A points board for parents: reward chores, good behavior, attitude and schoolwork, take points away, run timed penalties, and let children spend points on rewards. Both parents see changes live.">
+<meta name="description" content="Karrotz: Your Everyday Rewards. A points board for parents: reward chores, good behavior, attitude and schoolwork, take points away, run timed penalties, and let children spend points on rewards. Both parents see changes live.">
 <meta name="theme-color" content="#2f5bea">
 <meta name="application-name" content="Karrotz">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -23,7 +23,7 @@
 <body>
 <header>
   <div class="wrap top">
-    <div class="brand"><h1><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#3aa655" d="M16.4 7.6C15.7 4.6 16.8 2 19 .9c.5 2.7-.2 5-2.6 6.7zM16.4 7.6c3-.6 5.5.4 6.7 2.5-2.7.5-5-.2-6.7-2.5zM16.4 7.6c1-2.6 3.5-4.1 6.2-4.1-.8 2.5-3 4-6.2 4.1z"/><path fill="#ff8a1f" d="M17 7.2c1.9 1.9 1.5 4.4-.5 6.3L5.2 22.2c-1.1.8-2.6-.5-1.9-1.7l7.3-12.2C12.6 5.9 15.3 5.4 17 7.2z"/><path fill="none" stroke="#c4560a" stroke-width=".9" stroke-linecap="round" d="M9.2 12.6l2 1M7.4 15.8l1.6.8M11.6 9.6l1.5.9"/></svg>Karrotz</h1><p class="motto">Bless Your Child with Rewards</p></div>
+    <div class="brand"><h1><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#3aa655" d="M16.4 7.6C15.7 4.6 16.8 2 19 .9c.5 2.7-.2 5-2.6 6.7zM16.4 7.6c3-.6 5.5.4 6.7 2.5-2.7.5-5-.2-6.7-2.5zM16.4 7.6c1-2.6 3.5-4.1 6.2-4.1-.8 2.5-3 4-6.2 4.1z"/><path fill="#ff8a1f" d="M17 7.2c1.9 1.9 1.5 4.4-.5 6.3L5.2 22.2c-1.1.8-2.6-.5-1.9-1.7l7.3-12.2C12.6 5.9 15.3 5.4 17 7.2z"/><path fill="none" stroke="#c4560a" stroke-width=".9" stroke-linecap="round" d="M9.2 12.6l2 1M7.4 15.8l1.6.8M11.6 9.6l1.5.9"/></svg>Karrotz</h1><p class="motto">Your Everyday Rewards</p></div>
     <span id="sync"></span>
     <button id="famBtn" type="button" hidden></button>
   </div>
@@ -45,7 +45,7 @@
   <section id="v-loading" class="gate"><h2>Loading…</h2></section>
 
   <section id="v-auth" class="gate" hidden>
-    <div class="hello"><svg class="big" viewBox="0 0 24 24" aria-hidden="true"><path fill="#3aa655" d="M16.4 7.6C15.7 4.6 16.8 2 19 .9c.5 2.7-.2 5-2.6 6.7zM16.4 7.6c3-.6 5.5.4 6.7 2.5-2.7.5-5-.2-6.7-2.5zM16.4 7.6c1-2.6 3.5-4.1 6.2-4.1-.8 2.5-3 4-6.2 4.1z"/><path fill="#ff8a1f" d="M17 7.2c1.9 1.9 1.5 4.4-.5 6.3L5.2 22.2c-1.1.8-2.6-.5-1.9-1.7l7.3-12.2C12.6 5.9 15.3 5.4 17 7.2z"/><path fill="none" stroke="#c4560a" stroke-width=".9" stroke-linecap="round" d="M9.2 12.6l2 1M7.4 15.8l1.6.8M11.6 9.6l1.5.9"/></svg><p class="slogan">Bless Your Child with Rewards</p></div>
+    <div class="hello"><svg class="big" viewBox="0 0 24 24" aria-hidden="true"><path fill="#3aa655" d="M16.4 7.6C15.7 4.6 16.8 2 19 .9c.5 2.7-.2 5-2.6 6.7zM16.4 7.6c3-.6 5.5.4 6.7 2.5-2.7.5-5-.2-6.7-2.5zM16.4 7.6c1-2.6 3.5-4.1 6.2-4.1-.8 2.5-3 4-6.2 4.1z"/><path fill="#ff8a1f" d="M17 7.2c1.9 1.9 1.5 4.4-.5 6.3L5.2 22.2c-1.1.8-2.6-.5-1.9-1.7l7.3-12.2C12.6 5.9 15.3 5.4 17 7.2z"/><path fill="none" stroke="#c4560a" stroke-width=".9" stroke-linecap="round" d="M9.2 12.6l2 1M7.4 15.8l1.6.8M11.6 9.6l1.5.9"/></svg><p class="slogan">Your Everyday Rewards</p></div>
     <h2 id="authTitle">Sign in</h2>
     <p class="mute" id="authIntro">Karrotz is for parents. Children don't need an account and can't open it.</p>
     <form id="authForm" novalidate>
@@ -115,6 +115,16 @@
         <div class="ctl"><button class="primary" type="button" id="invite">Invite a parent</button></div>
       </div>
     </div>
+    <h2>Point value</h2>
+    <div class="box">
+      <p class="mute small">Give each point a money value, for example 1 cent. Balances, rewards and reports then show what points are worth, and you can pay points out as money from Redeem.</p>
+      <form id="valForm" class="ctl" style="margin-bottom:6px">
+        <label>One point is worth<input id="vPer" type="number" inputmode="decimal" min="0" max="1000000" step="any" placeholder="0.01"></label>
+        <label style="flex:0 1 130px">Currency<select id="vCur"></select></label>
+        <button type="submit" class="primary">Save</button>
+      </form>
+      <p class="small" id="vPrev" style="font-weight:700"></p>
+    </div>
     <h2>Points menu</h2>
     <div class="seg" id="sTabs">
       <button type="button" data-t="earn">Earn</button>
@@ -128,7 +138,7 @@
     <h2>Activity groups</h2>
     <p class="mute" style="margin:10px 0">Standard sets of activities you score through the day, such as Online classes. Green activities add points and red ones take points away. Open a group from a child's card.</p>
     <div id="sGroups" class="list"></div>
-    <div class="ctl"><button class="primary" type="button" id="addGroup">Add a group</button><button type="button" id="starterGroups">Load starter groups</button></div>
+    <div class="ctl"><button class="primary" type="button" id="addGroup">Add a group</button><button type="button" id="starterGroups">Browse activity library</button></div>
     <div class="grid2" style="margin-top:20px">
       <div class="box">
         <h3>Family</h3>
