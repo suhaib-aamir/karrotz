@@ -15,6 +15,7 @@ It is a plain website (HTML, CSS and JavaScript, with no build step for the app 
 
 - Board with a card per child: balance, today's points gained and lost, running timers, progress to the next reward.
 - Points menu in four parts: ways to earn (by category, with optional daily limits and per-child assignment), deductions, timed penalties and rewards (optionally timed, like 30 minutes of tablet time).
+- Activity groups: standard sets of activities you score through the day, such as Online classes (Disciplined, Obedient, Paid attention, Respectful…). Green activities add points and red ones take points away. Open a group from a child's card, pick one or more children and tap; each tap counts at once and can be undone. Parents create, rename, reorder and delete groups and their activities, and choose which children each group is for. Starter groups: Online classes, Morning routine, Homework time, Mealtime and Bedtime.
 - Award or deduct for several children at once, or type a one-off reason and amount.
 - Undo after every action; delete any history entry and the points change back.
 - History filtered by child and kind, with who made each change; copy as CSV.
@@ -75,7 +76,7 @@ The Firebase SDK is bundled into `vendor/firebase.js` from `src/firebase-entry.j
 | --- | --- |
 | `families/{id}` | Family name, owner, parent ids and display names |
 | `families/{id}/kids` | Each child's name, color and running point balance |
-| `families/{id}/items` | The points menu |
+| `families/{id}/items` | The points menu, and activity groups (`type: 'group'`, with their activities in `acts`) |
 | `families/{id}/log` | Every award, deduction, penalty and reward, with the parent who made it |
 | `families/{id}/timers` | Running penalty and reward timers |
 | `invites/{code}` | One-time invite codes, valid for 7 days |

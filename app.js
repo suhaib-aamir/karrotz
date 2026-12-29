@@ -2,7 +2,8 @@
 // Data layout (see firestore.rules for who can do what):
 //   families/{fid}            name, owner, members[uid], names{uid: name}
 //   families/{fid}/kids/{id}   name, color, order, bal (running point balance)
-//   families/{fid}/items/{id}  the points menu: type earn|deduct|penalty|reward
+//   families/{fid}/items/{id}  the points menu: type earn|deduct|penalty|reward, and activity
+//                              groups (type 'group': name, order, kids, acts[{id, name, pts}])
 //   families/{fid}/log/{id}    every award, deduction, penalty and reward, with the parent's uid
 //   families/{fid}/timers/{id} running penalty and reward timers
 //   invites/{code}             one-time codes to join a family
@@ -37,6 +38,16 @@ const STARTER = [
   ['reward', 'Tablet time', 'Other', 20, 30], ['reward', 'Stay up late', 'Other', 30, 30], ['reward', 'Pick dinner', 'Other', 25, 0], ['reward', 'Choose the family movie', 'Other', 40, 0], ['reward', 'Trip to the park', 'Other', 50, 0], ['reward', 'Small toy or treat', 'Other', 60, 0], ['reward', '$5 to spend', 'Other', 100, 0], ['reward', 'Sleepover with a friend', 'Other', 150, 0]
 ];
 
+// Activity groups: [name, [[activity, points], ...]]. Positive points add (green), negative take away (red).
+const STARTER_GROUPS = [
+  ['Online classes', [['On time and ready', 2], ['Disciplined', 2], ['Obedient to the teacher', 2], ['Paid attention', 2], ['Respectful', 2], ['Participated', 2], ['Finished class work', 3],
+    ['Late to class', -2], ['Not paying attention', -2], ['Disobedient', -3], ['Disrespectful', -3], ['Off-task or playing', -2], ['Left class without asking', -3]]],
+  ['Morning routine', [['Woke up on time', 2], ['Brushed teeth', 1], ['Got dressed', 1], ['Made bed', 1], ['Ready without reminders', 3], ['Needed many reminders', -2], ['Complained or whined', -1]]],
+  ['Homework time', [['Started without reminders', 3], ['Focused the whole time', 3], ['Neat work', 2], ['Asked for help nicely', 1], ['Rushed or careless', -2], ['Distracted by screens', -2], ['Refused to start', -3]]],
+  ['Mealtime', [['Came when called', 1], ['Good table manners', 2], ['Finished the plate', 2], ['Helped clear the table', 2], ['Complained about food', -1], ['Left without asking', -1]]],
+  ['Bedtime', [['In bed on time', 3], ['Brushed teeth', 1], ['Tidied up first', 1], ['Stalling', -1], ['Got out of bed', -2]]]
+];
+
 /* ---------- state ---------- */
 const S = { kids: new Map(), items: new Map(), log: new Map(), timers: new Map() };
 const older = new Map();        // log entries loaded on request, outside the live window
@@ -53,6 +64,10 @@ const uidMine = () => me?.uid || '';
 const col = c => collection(db, 'families', fid, c);
 const okColor = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : COLORS[0];
 const kids = () => [...S.kids.values()].sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)));
+const groups = () => [...S.items.values()].filter(i => i.type === 'group').sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)));
+const gActs = g => Array.isArray(g?.acts) ? g.acts.filter(a => a && a.id && +a.pts) : [];
+const menuSize = () => [...S.items.values()].filter(i => i.type !== 'group').length;
+const actId = () => Math.random().toString(36).slice(2, 10);
 const items = t => [...S.items.values()].filter(i => i.type === t).sort((a, b) => CATS.indexOf(a.cat) - CATS.indexOf(b.cat) || (a.pts || 0) - (b.pts || 0) || String(a.name).localeCompare(String(b.name)));
 const forKid = (i, k) => !Array.isArray(i.kids) || !i.kids.length || i.kids.includes(k);
 const allLogs = () => { const m = new Map(older); for (const [k, v] of S.log) m.set(k, v); return [...m.values()].sort((a, b) => b.ts - a.ts); };
@@ -66,6 +81,7 @@ const clampN = (v, max) => Math.max(0, Math.min(max, Math.round(+v || 0)));
 const tEnd = t => (+t.start || 0) + (+t.mins || 0) * 60000;
 const kidTimers = k => [...S.timers.values()].filter(t => t.kid === k && Date.now() - tEnd(t) < 6 * 3600000).sort((a, b) => tEnd(a) - tEnd(b));
 const initial = n => esc((String(n || '?').trim()[0] || '?').toUpperCase());
+function groupToday(k, gid) { const t = today(); let n = 0; for (const l of S.log.values()) if (l.kid === k && l.grp === gid && dk(l.ts) === t) n += +l.pts || 0; return n; }
 function todayNet(k) { const t = today(); let up = 0, dn = 0; for (const l of S.log.values()) if (l.kid === k && dk(l.ts) === t) { if (l.pts > 0) up += l.pts; else dn -= l.pts } return { up, dn }; }
 function usedToday(k, id) { const t = today(); let n = 0; for (const l of S.log.values()) if (l.kid === k && l.item === id && dk(l.ts) === t) n++; return n; }
 const ready = () => ['kids', 'items', 'log', 'timers'].every(c => loaded.has(c));
@@ -166,14 +182,14 @@ async function loadOlderPage() {
 }
 
 /* ---------- point actions ---------- */
-function apply(kidIds, it, note) {
-  if (!kidIds.length) return;
+function apply(kidIds, it, note, quiet) {
+  if (!kidIds.length) return [];
   const b = writeBatch(db), made = [];
   for (const k of kidIds) {
     const sign = it.type === 'earn' ? 1 : it.type === 'adjust' ? (Math.sign(it.pts) || 1) : -1;
     const pts = sign * Math.abs(+it.pts || 0), mins = +it.mins || 0;
     const ref = doc(col('log'));
-    b.set(ref, { kid: k, type: it.type, item: it.id || '', name: it.name, cat: it.cat || 'Other', pts, mins, note: note || '', ts: Date.now(), pid: uidMine() });
+    b.set(ref, { kid: k, type: it.type, item: it.id || '', name: it.name, cat: it.cat || 'Other', pts, mins, note: note || '', ts: Date.now(), pid: uidMine(), ...(it.grp ? { grp: it.grp } : {}) });
     if (pts) b.update(doc(col('kids'), k), { bal: increment(pts) });
     const m = { log: ref.id, kid: k, pts, timer: null };
     if (mins > 0 && (it.type === 'penalty' || it.type === 'reward')) {
@@ -185,7 +201,8 @@ function apply(kidIds, it, note) {
   }
   commit(b);
   const p = made[0].pts;
-  toast(`${kidIds.map(kname).join(', ')}: ${it.name}${p ? ' ' + fmtPts(p) : ''}`, () => undo(made));
+  if (!quiet) toast(`${kidIds.map(kname).join(', ')}: ${it.name}${p ? ' ' + fmtPts(p) : ''}`, () => undo(made));
+  return made;
 }
 function undo(made) {
   const b = writeBatch(db);
@@ -228,6 +245,7 @@ function render() {
   VIEWS.slice(1).forEach(v => $('#v-' + v).hidden = ui.view !== v);
   if (showKid) renderKid(); else if (ui.view === 'home') renderBoard();
   else ({ history: renderHistory, report: renderReport, setup: renderSetup })[ui.view]();
+  if ($('#gsheet').open) drawGroup();
   tick();
 }
 
@@ -248,7 +266,7 @@ function renderBoard() {
   if (!K.length) {
     el.innerHTML = `<div class="empty" style="grid-column:1/-1">${ready() ? `<h2>Let's set up ${esc(fam?.name || 'your family')}</h2>
       <p class="mute">Add each child, then load a starter menu of chores, behaviors, penalties and rewards. You can change every item later.</p>
-      <div class="ctl" style="justify-content:center"><button class="primary" type="button" data-edit-kid="">Add a child</button>${S.items.size ? '' : '<button type="button" data-starter>Load starter menu</button>'}</div>` : '<h2>Loading your family…</h2>'}</div>`;
+      <div class="ctl" style="justify-content:center"><button class="primary" type="button" data-edit-kid="">Add a child</button>${menuSize() ? '' : '<button type="button" data-starter>Load starter menu</button>'}</div>` : '<h2>Loading your family…</h2>'}</div>`;
     return;
   }
   el.innerHTML = K.map(k => {
@@ -258,11 +276,18 @@ function renderBoard() {
         <div><h3>${esc(k.name)}</h3><p class="mute">Today <b class="up">+${t.up}</b> <b class="dn">−${t.dn}</b></p></div>
         <div class="bal"><strong class="num">${b}</strong><span>points</span></div></div>
       <div class="kb">${kidTimers(k.id).map(timerHTML).join('')}${nextGoal(k.id, b)}
+      ${groupBtns(k.id)}
       <div class="acts">
         <button class="e" type="button" data-sheet="earn" data-k="${id}">+ Earn</button><button class="d" type="button" data-sheet="deduct" data-k="${id}">− Deduct</button>
         <button type="button" data-sheet="penalty" data-k="${id}">Penalty</button><button type="button" data-sheet="reward" data-k="${id}">Redeem</button></div>
       </div></article>`;
   }).join('');
+}
+
+function groupBtns(k) {
+  const G = groups().filter(g => forKid(g, k) && gActs(g).length);
+  if (!G.length) return '';
+  return `<div class="grps">${G.map(g => { const n = groupToday(k, g.id); return `<button type="button" data-group="${esc(g.id)}" data-k="${esc(k)}">${esc(g.name)}${n ? ` <b class="${n > 0 ? 'gup' : 'dn'}">${fmtPts(n)}</b>` : ''}</button>`; }).join('')}</div>`;
 }
 
 function renderKid() {
@@ -282,6 +307,7 @@ function renderKid() {
   $('#v-kid').innerHTML = `<div class="ctl" style="margin-top:18px"><button type="button" data-back>← All children</button></div>
    <div class="hero" style="--c:${okColor(k.color)}"><span class="av">${initial(k.name)}</span><h2>${esc(k.name)}</h2><div class="bal"><strong class="num">${b}</strong><span>points</span></div></div>
    <div class="list" style="margin-top:12px">${kidTimers(k.id).map(timerHTML).join('')}</div>
+   ${groupBtns(k.id) ? `<h2>Activity groups</h2>${groupBtns(k.id)}` : ''}
    <div class="grid2"><div><h2>Earn</h2><div class="list">${earnRows || '<p class="mute">Nothing on the menu yet.</p>'}</div></div>
    <div><h2>Reward shop</h2><div class="list">${rewRows || '<p class="mute">No rewards yet.</p>'}</div>
    <h2>Lately</h2><div class="list">${recent.map(l => logRow(l, false)).join('') || '<p class="mute">Nothing yet.</p>'}</div></div></div>`;
@@ -319,7 +345,7 @@ function renderReport() {
     for (const l of L) {
       if (l.type === 'penalty') mins += +l.mins || 0;
       if (l.type === 'reward' || l.type === 'adjust') continue;
-      const c = CATS.includes(l.cat) ? l.cat : 'Other'; cat[c] = cat[c] || [0, 0];
+      const c = String(l.cat || 'Other'); cat[c] = cat[c] || [0, 0];
       if (l.type === 'earn') { up += Math.max(0, l.pts); pos++; cat[c][1] += Math.max(0, l.pts); top[l.name] = (top[l.name] || 0) + 1; }
       else { dn -= Math.min(0, l.pts); neg++; cat[c][0] += -Math.min(0, l.pts); bad[l.name] = (bad[l.name] || 0) + 1; }
     }
@@ -330,7 +356,7 @@ function renderReport() {
     return `<div class="box" style="--c:${okColor(k.color)}"><h3><span class="dot"></span>${esc(k.name)}</h3>
       <div class="stats"><div><strong class="up">${up ? '+' + up : 0}</strong><span>earned</span></div><div><strong class="dn">${dn ? '−' + dn : 0}</strong><span>deducted</span></div><div><strong>${spent}</strong><span>spent on rewards</span></div><div><strong>${mins}</strong><span>penalty minutes</span></div></div>
       <div class="cat mute" style="font-weight:800"><span></span><span class="l">Deducted</span><span>Earned</span></div>
-      ${CATS.filter(c => cat[c]).map(c => `<div class="cat"><span>${c}</span><span class="l"><i style="width:${cat[c][0] / mx * 100}%"></i></span><span class="r"><i style="width:${cat[c][1] / mx * 100}%"></i></span></div><div class="cat mute" style="margin-top:-6px"><span></span><span class="l">${cat[c][0] ? '−' + cat[c][0] : ''}</span><span>${cat[c][1] ? '+' + cat[c][1] : ''}</span></div>`).join('') || '<p class="mute">No activity in this period.</p>'}
+      ${[...CATS.filter(c => cat[c]), ...Object.keys(cat).filter(c => !CATS.includes(c)).sort()].map(c => `<div class="cat"><span>${esc(c)}</span><span class="l"><i style="width:${cat[c][0] / mx * 100}%"></i></span><span class="r"><i style="width:${cat[c][1] / mx * 100}%"></i></span></div><div class="cat mute" style="margin-top:-6px"><span></span><span class="l">${cat[c][0] ? '−' + cat[c][0] : ''}</span><span>${cat[c][1] ? '+' + cat[c][1] : ''}</span></div>`).join('') || '<p class="mute">No activity in this period.</p>'}
       <p style="margin-top:8px"><b>Most often earned:</b> ${tops(top)}</p><p><b>Most often lost:</b> ${tops(bad)}</p>
       <p class="tip">${pos + neg ? `<b>${pos}</b> positive moments and <b>${neg}</b> corrections${ratio ? ` — about <b>${ratio} to 1</b>` : ''}. ` : ''}Many parenting programs suggest aiming for at least 4 or 5 positives for every correction.</p></div>`;
   }).join('');
@@ -348,7 +374,16 @@ function renderSetup() {
     const who = Array.isArray(i.kids) && i.kids.length ? i.kids.map(k => esc(kname(k))).join(', ') : 'Everyone';
     return g + `<div class="row"><div class="grow"><b>${esc(i.name)}</b><small>${who}${+i.mins ? ' · ' + (+i.mins) + ' min' : ''}${+i.limit ? ' · up to ' + (+i.limit) + '× a day' : ''}</small></div><span class="pts ${ui.tab === 'earn' ? 'up' : ui.tab === 'reward' ? '' : 'dn'}">${ui.tab === 'earn' ? '+' : ui.tab === 'reward' ? '' : (+i.pts ? '−' : '')}${clampN(i.pts, 1e5)}</span><button type="button" data-edit-item="${esc(i.id)}">Edit</button></div>`;
   }).join('') || '<p class="mute">Nothing here yet.</p>';
-  $('#starter').hidden = !!S.items.size; $('#starter').disabled = !ready();
+  $('#starter').hidden = !!menuSize(); $('#starter').disabled = !ready();
+  const G = groups();
+  $('#sGroups').innerHTML = G.map((g, i) => {
+    const A = gActs(g), pos = A.filter(a => a.pts > 0).length, neg = A.length - pos;
+    const who = Array.isArray(g.kids) && g.kids.length ? g.kids.map(k => esc(kname(k))).join(', ') : 'Everyone';
+    return `<div class="row"><div class="grow"><b>${esc(g.name)}</b><small>${who} · <span class="gup">${pos} positive</span> · <span class="dn">${neg} negative</span></small></div>
+      <button type="button" class="x" data-gmove="${esc(g.id)}" data-dir="-1" ${i ? '' : 'disabled'} aria-label="Move ${esc(g.name)} up">↑</button><button type="button" class="x" data-gmove="${esc(g.id)}" data-dir="1" ${i < G.length - 1 ? '' : 'disabled'} aria-label="Move ${esc(g.name)} down">↓</button>
+      <button type="button" data-edit-group="${esc(g.id)}">Edit</button></div>`;
+  }).join('') || '<p class="mute">No groups yet. Add one, or load the starter groups and change them to suit your family.</p>';
+  $('#starterGroups').disabled = !ready();
   $('#deleteFam').hidden = !owner && (fam?.members || []).length > 1;
   $('#acctInfo').textContent = me ? `Signed in as ${me.displayName || 'parent'} (${me.email}).` : '';
 }
@@ -429,6 +464,116 @@ $('#sheet').addEventListener('click', e => {
     $('#sheet').close();
   }
 });
+
+/* ---------- activity groups ---------- */
+let gs = { gid: null, kids: new Set(), last: null };
+function openGroup(gid, k) {
+  gs = { gid, kids: new Set(k ? [k] : []), last: null };
+  drawGroup(); const d = $('#gsheet'); if (!d.open) d.showModal();
+}
+function drawGroup() {
+  const d = $('#gsheet'), G = groups().filter(g => gActs(g).length), K = kids();
+  let g = S.items.get(gs.gid);
+  if (!g || g.type !== 'group') { if (d.open) d.close(); return; }
+  const sel = [...gs.kids].filter(k => S.kids.has(k) && forKid(g, k));
+  const A = gActs(g), pos = A.filter(a => a.pts > 0), neg = A.filter(a => a.pts < 0);
+  const count = a => sel.reduce((n, k) => n + usedToday(k, a.id), 0);
+  const btn = a => { const n = count(a); return `<button type="button" class="ga ${a.pts > 0 ? 'pos' : 'neg'}" data-act="${esc(a.id)}" ${sel.length ? '' : 'disabled'}><span class="grow">${esc(a.name)}${n ? `<small>${n}× today</small>` : ''}</span><span class="pts">${fmtPts(clampN(Math.abs(a.pts), 1e4) * Math.sign(a.pts))}</span></button>`; };
+  const last = gs.last;
+  d.innerHTML = `<div class="dh"><h2>${esc(g.name)}</h2><button type="button" class="x" data-gclose aria-label="Close">×</button></div>
+   <div class="db">
+   ${G.length > 1 ? `<div class="seg">${G.map(x => `<button type="button" data-gtab="${esc(x.id)}" aria-pressed="${x.id === g.id}">${esc(x.name)}</button>`).join('')}</div>` : ''}
+   <p class="mute small">Choose one or more children, then tap what happened. Green adds points, red takes them away.</p>
+   <div class="chips">${K.filter(k => forKid(g, k.id)).map(k => { const n = groupToday(k.id, g.id); return `<button type="button" class="chip" style="--c:${okColor(k.color)}" data-gchip="${esc(k.id)}" aria-pressed="${gs.kids.has(k.id)}">${esc(k.name)} · ${bal(k.id)}${n ? ` (${fmtPts(n)} today)` : ''}</button>`; }).join('')}</div>
+   ${last ? `<div class="glast"><span>${esc(last.text)}</span><button type="button" data-gundo>Undo</button></div>` : ''}
+   ${pos.length ? `<p class="grp gup">Positive</p><div class="gacts">${pos.map(btn).join('')}</div>` : ''}
+   ${neg.length ? `<p class="grp dn">Negative</p><div class="gacts">${neg.map(btn).join('')}</div>` : ''}
+   ${sel.length ? '' : '<p class="mute">Pick a child first.</p>'}
+   </div><div class="df"><button type="button" data-gedit="${esc(g.id)}">Edit this group</button><button type="button" class="primary" data-gclose>Done</button></div>`;
+}
+$('#gsheet').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const D = b.dataset, d = $('#gsheet');
+  if (D.gclose !== undefined) d.close();
+  else if (D.gtab) { gs.gid = D.gtab; gs.last = null; drawGroup(); }
+  else if (D.gchip) { gs.kids.has(D.gchip) ? gs.kids.delete(D.gchip) : gs.kids.add(D.gchip); drawGroup(); }
+  else if (D.gedit) { d.close(); editGroup(D.gedit); }
+  else if (D.gundo !== undefined) { if (gs.last) { undo(gs.last.made); gs.last = null; drawGroup(); } }
+  else if (D.act) {
+    const g = S.items.get(gs.gid), a = gActs(g).find(x => x.id === D.act); if (!a) return;
+    const sel = [...gs.kids].filter(k => S.kids.has(k) && forKid(g, k)); if (!sel.length) return;
+    const pts = clampN(Math.abs(a.pts), 1e4);
+    const made = apply(sel, { type: a.pts > 0 ? 'earn' : 'deduct', id: a.id, name: a.name, cat: g.name, pts, grp: g.id }, '', true);
+    gs.last = { made, text: `${sel.map(kname).join(', ')}: ${a.name} ${fmtPts(pts * Math.sign(a.pts))}` };
+    b.classList.add('pop'); setTimeout(drawGroup, 160);
+  }
+});
+
+function editGroup(id) {
+  const g = id ? S.items.get(id) : null, K = kids(), d = $('#edit');
+  let rows = g ? gActs(g).map(a => ({ ...a })) : [{ id: actId(), name: '', pts: 2 }, { id: actId(), name: '', pts: -2 }];
+  const read = () => d.querySelectorAll('.gr').forEach((r, i) => { rows[i].name = r.querySelector('[data-n]').value; rows[i].pts = (r.querySelector('[data-s]').dataset.s === '1' ? 1 : -1) * Math.max(1, clampN(r.querySelector('[data-p]').value, 1e4)); });
+  const drawRows = () => {
+    d.querySelector('#gRows').innerHTML = rows.map((a, i) => `<div class="gr ${a.pts > 0 ? 'pos' : 'neg'}">
+      <button type="button" class="sgn" data-s="${a.pts > 0 ? 1 : 0}" data-flip="${i}" aria-label="${a.pts > 0 ? 'Positive: tap to make negative' : 'Negative: tap to make positive'}">${a.pts > 0 ? '+' : '−'}</button>
+      <input data-n maxlength="50" value="${esc(a.name)}" placeholder="${a.pts > 0 ? 'Paid attention' : 'Not paying attention'}" aria-label="Activity name">
+      <input data-p type="number" inputmode="numeric" min="1" max="10000" value="${Math.abs(+a.pts) || 1}" aria-label="Points">
+      <button type="button" class="x" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Move up">↑</button>
+      <button type="button" class="x" data-rm="${i}" aria-label="Remove activity">×</button></div>`).join('') || '<p class="mute">No activities yet.</p>';
+  };
+  d.innerHTML = `<form id="ef"><div class="dh"><h2>${g ? 'Edit group' : 'New activity group'}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+  <div class="db"><label>Group name<input id="gName" required maxlength="40" value="${esc(g?.name || '')}" placeholder="Online classes" autocomplete="off"></label>
+  ${K.length ? `<div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Who is it for? (none ticked = everyone)</p><div class="checks">${K.map(k => `<label><input type="checkbox" value="${esc(k.id)}" ${Array.isArray(g?.kids) && g.kids.includes(k.id) ? 'checked' : ''}>${esc(k.name)}</label>`).join('')}</div></div>` : ''}
+  <div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Activities: <span class="gup">+ green adds points</span>, <span class="dn">− red takes points away</span>. Tap the sign to switch.</p>
+  <div id="gRows" class="list"></div>
+  <div class="ctl"><button type="button" class="gaddp" data-add="1">+ Positive activity</button><button type="button" class="gaddn" data-add="-1">− Negative activity</button></div></div>
+  <p class="err" id="gErr"></p>
+  </div><div class="df">${g ? '<button type="button" class="danger" data-delgroup>Delete group</button>' : ''}<button type="submit" class="primary">Save</button></div></form>`;
+  drawRows(); d.showModal();
+  d.querySelector('#ef').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const D = b.dataset;
+    if (D.close !== undefined) { d.close(); return; }
+    if (D.flip === undefined && D.up === undefined && D.rm === undefined && D.add === undefined) return;
+    read();
+    if (D.flip !== undefined) rows[+D.flip].pts = -rows[+D.flip].pts;
+    else if (D.up !== undefined) { const i = +D.up; [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; }
+    else if (D.rm !== undefined) rows.splice(+D.rm, 1);
+    else if (D.add !== undefined) { if (rows.length >= 40) { $('#gErr').textContent = 'A group can have up to 40 activities.'; return; } rows.push({ id: actId(), name: '', pts: 2 * +D.add }); }
+    drawRows();
+    if (D.add !== undefined) d.querySelector('.gr:last-child [data-n]')?.focus();
+  };
+  d.querySelector('#ef').onsubmit = e => {
+    e.preventDefault(); read();
+    const name = $('#gName').value.trim().slice(0, 40); if (!name) return;
+    const acts = rows.map(a => ({ id: String(a.id), name: a.name.trim().slice(0, 50), pts: Math.round(a.pts) })).filter(a => a.name && a.pts);
+    if (!acts.length) { $('#gErr').textContent = 'Add at least one activity with a name.'; return; }
+    const o = { type: 'group', name, acts, kids: [...d.querySelectorAll('.checks input:checked')].map(x => x.value), order: g ? +g.order || 0 : groups().length };
+    setDoc(g ? doc(col('items'), g.id) : doc(col('items')), o).catch(fail); d.close();
+    if (!g) toast(`Group “${name}” added. Open it from a child's card.`);
+  };
+  const x = d.querySelector('[data-delgroup]');
+  if (x) x.onclick = async () => { d.close(); if (await ask(`Delete the group “${g.name}”? Points already given stay in History.`, 'Delete', 1)) deleteDoc(doc(col('items'), g.id)).catch(fail); };
+}
+function moveGroup(id, dir) {
+  const G = groups(), i = G.findIndex(g => g.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= G.length) return;
+  [G[i], G[j]] = [G[j], G[i]];
+  const b = writeBatch(db);
+  G.forEach((g, n) => { if ((+g.order || 0) !== n) b.update(doc(col('items'), g.id), { order: n }); });
+  commit(b);
+}
+function loadStarterGroups() {
+  if (!ready()) { toast('Still loading. Try again in a moment.'); return; }
+  const have = new Set(groups().map(g => String(g.name).toLowerCase()));
+  const b = writeBatch(db); let n = groups().length, added = 0;
+  for (const [name, acts] of STARTER_GROUPS) {
+    if (have.has(name.toLowerCase())) continue;
+    b.set(doc(col('items')), { type: 'group', name, order: n++, kids: [], acts: acts.map(([an, pts]) => ({ id: actId(), name: an, pts })) }); added++;
+  }
+  if (added) commit(b);
+  toast(added ? 'Starter groups added. Change anything in Setup.' : 'You already have the starter groups.');
+}
 
 function editKid(id) {
   const k = id ? S.kids.get(id) : null, c = okColor(k?.color || COLORS[kids().length % COLORS.length]), d = $('#edit');
@@ -598,7 +743,7 @@ $('#joinFam').onsubmit = async e => {
 
 /* ---------- global events ---------- */
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-sheet],[data-open],[data-back],[data-do],[data-tadd],[data-tend],[data-dellog],[data-edit-kid],[data-edit-item],[data-starter],[data-more],[data-rmparent],[data-signout],[data-fam]');
+  const b = e.target.closest('[data-sheet],[data-open],[data-back],[data-do],[data-tadd],[data-tend],[data-dellog],[data-edit-kid],[data-edit-item],[data-edit-group],[data-group],[data-gmove],[data-starter],[data-more],[data-rmparent],[data-signout],[data-fam]');
   if (!b || (b.closest('dialog') && b.dataset.fam === undefined)) return;
   const D = b.dataset;
   if (D.sheet) openSheet(D.sheet, D.k);
@@ -610,6 +755,9 @@ document.addEventListener('click', async e => {
   else if (D.dellog) { const l = allLogs().find(x => x.id === D.dellog); if (l && await ask(`Delete “${l.name}” for ${kname(l.kid)}? Their points change back.`, 'Delete', 1)) deleteEntry(l); }
   else if (D.editKid !== undefined) editKid(D.editKid);
   else if (D.editItem) editItem(D.editItem);
+  else if (D.editGroup !== undefined) editGroup(D.editGroup);
+  else if (D.group) openGroup(D.group, D.k);
+  else if (D.gmove) moveGroup(D.gmove, +D.dir);
   else if (D.starter !== undefined) loadStarter();
   else if (D.more !== undefined) {
     if (histRows().length > ui.hMore) ui.hMore += 200;
@@ -639,6 +787,8 @@ $('#rPeriod').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { 
 $('#sTabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { ui.tab = b.dataset.t; render(); } };
 $('#addItem').onclick = () => editItem(null, ui.tab);
 $('#starter').onclick = loadStarter;
+$('#addGroup').onclick = () => editGroup(null);
+$('#starterGroups').onclick = loadStarterGroups;
 $('#invite').onclick = async () => {
   let code; try { code = await makeInvite(); } catch (err) { fail(err); return; }
   const link = location.origin + location.pathname + '?join=' + code;
