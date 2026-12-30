@@ -420,7 +420,7 @@ function renderSetup() {
     return `<div class="row"><div class="grow"><b>${esc(g.name)}</b><small>${who} · <span class="gup">${pos} positive</span> · <span class="dn">${neg} negative</span></small></div>
       <button type="button" class="x" data-gmove="${esc(g.id)}" data-dir="-1" ${i ? '' : 'disabled'} aria-label="Move ${esc(g.name)} up">↑</button><button type="button" class="x" data-gmove="${esc(g.id)}" data-dir="1" ${i < G.length - 1 ? '' : 'disabled'} aria-label="Move ${esc(g.name)} down">↓</button>
       <button type="button" data-edit-group="${esc(g.id)}">Edit</button></div>`;
-  }).join('') || '<p class="mute">No groups yet. Add one, or load the starter groups and change them to suit your family.</p>';
+  }).join('') || '<p class="mute">No groups yet. Tap Add a group to start from blank or pick ready-made groups from the library.</p>';
   $('#starterGroups').disabled = !ready();
   const st = settings(), cs = $('#vCur');
   if (!cs.options.length) cs.innerHTML = CURRENCIES.map(c => `<option>${c}</option>`).join('');
@@ -583,7 +583,7 @@ function editGroup(id) {
   <div class="ctl"><button type="button" class="gaddp" data-add="1">+ Positive activity</button><button type="button" class="gaddn" data-add="-1">− Negative activity</button></div></div>
   <p class="err" id="gErr"></p>
   </div><div class="df">${g ? '<button type="button" class="danger" data-delgroup>Delete group</button>' : ''}<button type="submit" class="primary">Save</button></div></form>`;
-  drawRows(); d.showModal();
+  drawRows(); d.showModal(); d.scrollTop = 0;
   d.querySelector('#ef').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     const D = b.dataset;
@@ -617,19 +617,21 @@ function moveGroup(id, dir) {
   G.forEach((g, n) => { if ((+g.order || 0) !== n) b.update(doc(col('items'), g.id), { order: n }); });
   commit(b);
 }
-function openLibrary() {
+function openLibrary(asAdd) {
   if (!ready()) { toast('Still loading. Try again in a moment.'); return; }
   const have = new Set(groups().map(g => String(g.name).toLowerCase())), d = $('#edit');
-  d.innerHTML = `<form id="ef"><div class="dh"><h2>Activity library</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
-  <div class="db"><p class="mute">Tick the groups you want, then add them. Each comes with <span class="gup">green activities that add points</span> and <span class="dn">red ones that take points away</span>. You can change names, points and activities afterwards.</p>
+  d.innerHTML = `<form id="ef"><div class="dh"><h2>${asAdd ? 'Add a group' : 'Activity library'}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+  <div class="db">${asAdd ? `<button type="button" class="it blank" data-blank><span class="grow">Start from blank<small>Name your own group and add its activities, for example Quran class or Swimming lessons.</small></span><span class="pts">+</span></button>
+  <p class="or">or pick from the library</p>` : ''}<p class="mute">Tick the groups you want, then add them. Each comes with <span class="gup">green activities that add points</span> and <span class="dn">red ones that take points away</span>. You can change names, points and activities afterwards.</p>
   <div class="list">${LIBRARY.map(([name, about, acts], i) => {
     const got = have.has(name.toLowerCase());
     return `<div class="lib"><label class="libh"><input type="checkbox" value="${i}" ${got ? 'disabled' : ''}><span class="grow"><b>${esc(name)}</b><small>${esc(about)}${got ? ' · already added' : ''}</small></span></label>
       <div class="libacts">${acts.map(([an, p]) => `<span class="${p > 0 ? 'lp' : 'ln'}">${esc(an)} ${fmtPts(p)}</span>`).join('')}</div></div>`;
   }).join('')}</div><p class="err" id="lErr"></p></div>
   <div class="df"><button type="submit" class="primary">Add selected groups</button></div></form>`;
-  d.showModal();
+  d.showModal(); d.scrollTop = 0;
   d.querySelector('[data-close]').onclick = () => d.close();
+  const bl = d.querySelector('[data-blank]'); if (bl) bl.onclick = () => { d.close(); editGroup(null); };
   d.querySelector('#ef').onsubmit = e => {
     e.preventDefault();
     const pick = [...d.querySelectorAll('.libh input:checked')].map(x => LIBRARY[+x.value]);
@@ -859,8 +861,8 @@ $('#rPeriod').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { 
 $('#sTabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { ui.tab = b.dataset.t; render(); } };
 $('#addItem').onclick = () => editItem(null, ui.tab);
 $('#starter').onclick = loadStarter;
-$('#addGroup').onclick = () => editGroup(null);
-$('#starterGroups').onclick = openLibrary;
+$('#addGroup').onclick = () => openLibrary(true);
+$('#starterGroups').onclick = () => openLibrary(false);
 $('#valForm').oninput = valPreview;
 $('#valForm').onsubmit = e => {
   e.preventDefault();

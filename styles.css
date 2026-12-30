@@ -182,3 +182,5 @@ details summary{cursor:pointer;font-weight:800;min-height:32px}
 .libacts span{font-size:12px;font-weight:800;border-radius:99px;padding:2px 8px}
 .libacts .lp{background:var(--greenbg);color:var(--green)}
 .libacts .ln{background:var(--coralbg);color:var(--coral)}
+.it.blank{border-style:dashed;border-color:var(--blue)}
+.it.blank .pts{color:var(--blue)}
