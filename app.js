@@ -28,7 +28,7 @@ const GATES = ['config', 'loading', 'auth', 'nofam'];
 const DAY = 86400000;
 const LIVE_DAYS = 8;          // history kept live on screen; older entries load on request
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const VERSION = '1.4 (Dec 30, 2026)';   // shown in Setup so parents can check they have the latest
+const VERSION = '1.5 (Dec 31, 2026)';   // shown in Setup so parents can check they have the latest
 
 const STARTER = [
   ['earn', 'Made bed', 'Chores', 2, 0, 1], ['earn', 'Tidied bedroom', 'Chores', 5, 0, 1], ['earn', 'Helped with dishes', 'Chores', 5, 0, 0], ['earn', 'Fed the pet', 'Chores', 3, 0, 1], ['earn', 'Put laundry away', 'Chores', 3, 0, 1],
@@ -97,6 +97,16 @@ const gActs = g => Array.isArray(g?.acts) ? g.acts.filter(a => a && a.id && +a.p
 const menuSize = () => [...S.items.values()].filter(i => ['earn', 'deduct', 'penalty', 'reward'].includes(i.type)).length;
 // Point value: stored as items/settings {type:'settings', per (money for one point), cur (currency code)}.
 const settings = () => S.items.get('settings') || {};
+// Golden stars: every `star` points a child earns (100 unless parents change it) becomes a star.
+// kids/{id}.earned counts points earned (deductions and spending do not take stars away).
+const perStar = () => clampN(settings().star, 1e5) || 100;
+const earned = k => Math.max(0, Math.round(+S.kids.get(k)?.earned || 0));
+const starCount = k => Math.floor(earned(k) / perStar());
+const STAR = '<svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.8l3.1 6.4 7 .9-5.1 4.9 1.3 7-6.3-3.4-6.3 3.4 1.3-7L1.9 9.1l7-.9z"/></svg>';
+function starsHTML(k, big) {
+  const n = starCount(k), per = perStar(), left = per - earned(k) % per;
+  return `<div class="stars${big ? ' big' : ''}"><span class="sg">${STAR}<b>${n}</b></span><span class="grow"><b>${n === 1 ? '1 golden star' : n + ' golden stars'}</b><small>${left} more point${left === 1 ? '' : 's'} to the next star</small><i><u style="width:${(per - left) / per * 100}%"></u></i></span></div>`;
+}
 const okCur = c => CURRENCIES.includes(c) ? c : 'USD';
 function money(pts) {
   const st = settings(), per = +st.per;
@@ -181,7 +191,9 @@ function openFamily(id) {
   if (!id) return;
   try { localStorage.setItem('fp-family-' + uidMine(), id); } catch (e) { }
   liveSince = Date.now() - LIVE_DAYS * DAY;
-  const listen = (name, q) => subs.push(onSnapshot(q, { includeMetadataChanges: false }, snap => {
+  // Metadata changes are included so the switch from the saved copy to the server is noticed
+  // even when nothing changed; otherwise an empty list (such as no timers) never counts as loaded.
+  const listen = (name, q) => subs.push(onSnapshot(q, { includeMetadataChanges: true }, snap => {
     const m = new Map(); snap.docs.forEach(d => m.set(d.id, { ...d.data(), id: d.id }));
     if (name === 'log' && firstLog) for (const ch of snap.docChanges()) {
       const v = ch.type === 'added' && ch.doc.data();
@@ -222,14 +234,16 @@ async function loadOlderPage() {
 /* ---------- point actions ---------- */
 function apply(kidIds, it, note, quiet) {
   if (!kidIds.length) return [];
-  const b = writeBatch(db), made = [];
+  const b = writeBatch(db), made = [], starKids = [];
   for (const k of kidIds) {
     const sign = it.type === 'earn' ? 1 : it.type === 'adjust' ? (Math.sign(it.pts) || 1) : -1;
     const pts = sign * Math.abs(+it.pts || 0), mins = +it.mins || 0;
     const ref = doc(col('log'));
     b.set(ref, { kid: k, type: it.type, item: it.id || '', name: it.name, cat: it.cat || 'Other', pts, mins, note: note || '', ts: Date.now(), pid: uidMine(), ...(it.grp ? { grp: it.grp } : {}) });
-    if (pts) b.update(doc(col('kids'), k), { bal: increment(pts) });
-    const m = { log: ref.id, kid: k, pts, timer: null };
+    const earn = it.type === 'earn' && pts > 0 ? pts : 0;
+    if (pts) b.update(doc(col('kids'), k), { bal: increment(pts), ...(earn ? { earned: increment(earn) } : {}) });
+    const m = { log: ref.id, kid: k, pts, earn, timer: null };
+    if (earn && Math.floor((earned(k) + earn) / perStar()) > starCount(k)) starKids.push(k);
     if (mins > 0 && (it.type === 'penalty' || it.type === 'reward')) {
       const tr = doc(col('timers'));
       b.set(tr, { kid: k, log: ref.id, name: it.name, kind: it.type, start: Date.now(), mins });
@@ -239,14 +253,32 @@ function apply(kidIds, it, note, quiet) {
   }
   commit(b);
   const p = made[0].pts;
-  if (!quiet) toast(`${kidIds.map(kname).join(', ')}: ${it.name}${p ? ' ' + fmtPts(p) : ''}`, () => undo(made));
+  made.stars = starKids.length ? `${starKids.map(kname).join(' and ')} earned a golden star!` : '';
+  if (!quiet) toast(`${kidIds.map(kname).join(', ')}: ${it.name}${p ? ' ' + fmtPts(p) : ''}${made.stars ? ' ★ ' + made.stars : ''}`, () => undo(made));
+  if (starKids.length) celebrate(starKids);
   return made;
+}
+function celebrate(ks) {
+  setTimeout(() => ks.forEach(k => document.querySelectorAll(`[data-starkid="${CSS.escape(k)}"] .sg`).forEach(el => { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); })), 400);
+}
+// Children added before stars existed: count their earned points from history once.
+const backfilling = new Set();
+async function backfillStars() {
+  for (const k of kids()) {
+    if (k.starsV || backfilling.has(k.id)) continue;
+    backfilling.add(k.id);
+    try {
+      const snap = await getDocs(query(col('log'), where('kid', '==', k.id)));
+      let n = 0; snap.forEach(d => { const l = d.data(); if (l.type === 'earn' && l.pts > 0) n += l.pts; });
+      await updateDoc(doc(col('kids'), k.id), { earned: n, starsV: 1 });
+    } catch (e) { console.error(e); }
+  }
 }
 function undo(made) {
   const b = writeBatch(db);
   for (const m of made) {
     b.delete(doc(col('log'), m.log));
-    if (m.pts && S.kids.has(m.kid)) b.update(doc(col('kids'), m.kid), { bal: increment(-m.pts) });
+    if (m.pts && S.kids.has(m.kid)) b.update(doc(col('kids'), m.kid), { bal: increment(-m.pts), ...(m.earn ? { earned: increment(-m.earn) } : {}) });
     if (m.timer) b.delete(doc(col('timers'), m.timer));
   }
   commit(b);
@@ -254,7 +286,7 @@ function undo(made) {
 function deleteEntry(l) {
   const b = writeBatch(db);
   b.delete(doc(col('log'), l.id));
-  if (l.pts && S.kids.has(l.kid)) b.update(doc(col('kids'), l.kid), { bal: increment(-l.pts) });
+  if (l.pts && S.kids.has(l.kid)) b.update(doc(col('kids'), l.kid), { bal: increment(-l.pts), ...(l.type === 'earn' && l.pts > 0 ? { earned: increment(-l.pts) } : {}) });
   for (const t of S.timers.values()) if (t.log === l.id) b.delete(doc(col('timers'), t.id));
   older.delete(l.id);
   commit(b);
@@ -284,6 +316,7 @@ function render() {
   if (showKid) renderKid(); else if (ui.view === 'home') renderBoard();
   else ({ history: renderHistory, report: renderReport, setup: renderSetup })[ui.view]();
   if ($('#gsheet').open) drawGroup();
+  if (ready() && me) backfillStars();
   tick();
 }
 
@@ -313,7 +346,7 @@ function renderBoard() {
       <div class="kh" data-open="${id}" role="button" tabindex="0" aria-label="Open ${esc(k.name)}'s page"><span class="av">${initial(k.name)}</span>
         <div><h3>${esc(k.name)}</h3><p class="mute">Today <b class="up">+${t.up}</b> <b class="dn">−${t.dn}</b></p></div>
         <div class="bal"><strong class="num">${b}</strong><span>points</span>${moneyTag(b)}</div></div>
-      <div class="kb">${kidTimers(k.id).map(timerHTML).join('')}${nextGoal(k.id, b)}
+      <div class="kb" data-starkid="${id}">${starsHTML(k.id)}${kidTimers(k.id).map(timerHTML).join('')}${nextGoal(k.id, b)}
       ${groupBtns(k.id)}
       <div class="acts">
         <button class="e" type="button" data-sheet="earn" data-k="${id}">+ Earn</button><button class="d" type="button" data-sheet="deduct" data-k="${id}">− Deduct</button>
@@ -344,6 +377,7 @@ function renderKid() {
   const recent = allLogs().filter(l => l.kid === k.id).slice(0, 8);
   $('#v-kid').innerHTML = `<div class="ctl" style="margin-top:18px"><button type="button" data-back>← All children</button></div>
    <div class="hero" style="--c:${okColor(k.color)}"><span class="av">${initial(k.name)}</span><h2>${esc(k.name)}</h2><div class="bal"><strong class="num">${b}</strong><span>points</span>${moneyTag(b)}</div></div>
+   <div data-starkid="${esc(k.id)}" style="margin-top:12px">${starsHTML(k.id, true)}</div>
    <div class="list" style="margin-top:12px">${kidTimers(k.id).map(timerHTML).join('')}</div>
    ${groupBtns(k.id) ? `<h2>Activity groups</h2>${groupBtns(k.id)}` : ''}
    <div class="grid2"><div><h2>Earn</h2><div class="list">${earnRows || '<p class="mute">Nothing on the menu yet.</p>'}</div></div>
@@ -402,7 +436,7 @@ function renderReport() {
 }
 
 function renderSetup() {
-  $('#sKids').innerHTML = kids().map(k => `<div class="row" style="--c:${okColor(k.color)}"><span class="dot"></span><div class="grow"><b>${esc(k.name)}</b><small>${bal(k.id)} points${money(bal(k.id)) ? ' · ' + esc(money(bal(k.id))) : ''}</small></div><button type="button" data-edit-kid="${esc(k.id)}">Edit</button></div>`).join('') || '<p class="mute">No children yet.</p>';
+  $('#sKids').innerHTML = kids().map(k => `<div class="row" style="--c:${okColor(k.color)}"><span class="dot"></span><div class="grow"><b>${esc(k.name)}</b><small>${bal(k.id)} points · ★ ${starCount(k.id)}${money(bal(k.id)) ? ' · ' + esc(money(bal(k.id))) : ''}</small></div><button type="button" data-edit-kid="${esc(k.id)}">Edit</button></div>`).join('') || '<p class="mute">No children yet.</p>';
   const owner = fam?.owner === uidMine();
   $('#sParents').innerHTML = (fam?.members || []).map(id => `<div class="row"><div class="grow"><b>${esc(fam.names?.[id] || 'A parent')}</b><small>${id === uidMine() ? 'You' : 'Parent'}${id === fam.owner ? ' · family owner' : ''}</small></div>${owner && id !== uidMine() ? `<button type="button" class="danger" data-rmparent="${esc(id)}">Remove</button>` : ''}</div>`).join('');
   document.querySelectorAll('#sTabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === ui.tab));
@@ -425,6 +459,7 @@ function renderSetup() {
   $('#starterGroups').disabled = !ready();
   const st = settings(), cs = $('#vCur');
   if (!cs.options.length) cs.innerHTML = CURRENCIES.map(c => `<option>${c}</option>`).join('');
+  if (!$('#starForm').contains(document.activeElement)) $('#vStar').value = perStar();
   if (!$('#valForm').contains(document.activeElement)) { cs.value = okCur(st.cur); $('#vPer').value = +st.per > 0 ? +st.per : ''; }
   valPreview();
   $('#deleteFam').hidden = !owner && (fam?.members || []).length > 1;
@@ -559,7 +594,7 @@ $('#gsheet').addEventListener('click', e => {
     const sel = [...gs.kids].filter(k => S.kids.has(k) && forKid(g, k)); if (!sel.length) return;
     const pts = clampN(Math.abs(a.pts), 1e4);
     const made = apply(sel, { type: a.pts > 0 ? 'earn' : 'deduct', id: a.id, name: a.name, cat: g.name, pts, grp: g.id }, '', true);
-    gs.last = { made, text: `${sel.map(kname).join(', ')}: ${a.name} ${fmtPts(pts * Math.sign(a.pts))}` };
+    gs.last = { made, text: `${sel.map(kname).join(', ')}: ${a.name} ${fmtPts(pts * Math.sign(a.pts))}${made.stars ? ' ★ ' + made.stars : ''}` };
     b.classList.add('pop'); setTimeout(drawGroup, 160);
   }
 });
@@ -572,7 +607,7 @@ function editGroup(id) {
     d.querySelector('#gRows').innerHTML = rows.map((a, i) => `<div class="gr ${a.pts > 0 ? 'pos' : 'neg'}">
       <button type="button" class="sgn" data-s="${a.pts > 0 ? 1 : 0}" data-flip="${i}" aria-label="${a.pts > 0 ? 'Positive: tap to make negative' : 'Negative: tap to make positive'}">${a.pts > 0 ? '+' : '−'}</button>
       <input data-n maxlength="50" list="libActs" value="${esc(a.name)}" placeholder="${a.pts > 0 ? 'Paid attention' : 'Not paying attention'}" aria-label="Activity name">
-      <input data-p type="number" inputmode="numeric" min="1" max="10000" value="${Math.abs(+a.pts) || 1}" aria-label="Points">
+      <input data-p type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" value="${Math.abs(+a.pts) || 1}" aria-label="Points">
       <button type="button" class="x" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Move up">↑</button>
       <button type="button" class="x" data-rm="${i}" aria-label="Remove activity">×</button></div>`).join('') || '<p class="mute">No activities yet.</p>';
   };
@@ -619,7 +654,7 @@ function moveGroup(id, dir) {
   commit(b);
 }
 function openLibrary(asAdd) {
-  if (!ready()) { toast('Still loading. Try again in a moment.'); return; }
+  if (!ready()) { if (asAdd) editGroup(null); else toast('Still loading. Try again in a moment.'); return; }
   const have = new Set(groups().map(g => String(g.name).toLowerCase())), d = $('#edit');
   d.innerHTML = `<form id="ef"><div class="dh"><h2>${asAdd ? 'Add a group' : 'Activity library'}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
   <div class="db">${asAdd ? `<button type="button" class="it blank" data-blank><span class="grow">Start from blank<small>Name your own group and add its activities, for example Quran class or Swimming lessons.</small></span><span class="pts">+</span></button>
@@ -667,7 +702,7 @@ function editKid(id) {
     const b = writeBatch(db), ref = k ? doc(col('kids'), k.id) : doc(col('kids'));
     const diff = want - (k ? bal(k.id) : 0);
     if (k) b.update(ref, { name, color, ...(diff ? { bal: increment(diff) } : {}) });
-    else b.set(ref, { name, color, order: kids().length, bal: want, created: Date.now() });
+    else b.set(ref, { name, color, order: kids().length, bal: want, earned: 0, starsV: 1, created: Date.now() });
     if (diff) b.set(doc(col('log')), { kid: ref.id, type: 'adjust', item: '', name: k ? 'Balance corrected' : 'Starting points', cat: 'Other', pts: diff, mins: 0, note: '', ts: Date.now(), pid: uidMine() });
     commit(b); d.close();
   };
@@ -865,10 +900,24 @@ $('#starter').onclick = loadStarter;
 $('#addGroup').onclick = () => openLibrary(true);
 $('#starterGroups').onclick = () => openLibrary(false);
 $('#valForm').oninput = valPreview;
+$('#starForm').onsubmit = e => {
+  e.preventDefault();
+  const n = Math.max(1, clampN($('#vStar').value, 1e5));
+  setDoc(doc(col('items'), 'settings'), { type: 'settings', star: n }, { merge: true }).catch(fail);
+  toast(`Saved: every ${n} points earned becomes a golden star.`);
+};
+// Tapping or tabbing into a number box selects its value, so typing replaces it.
+const NUMBOX = 'input[type=number],input[data-p]';
+const selAll = t => { try { t.select(); if (t.type === 'text') t.setSelectionRange(0, t.value.length); } catch (x) { } };
+let justFocused = null;
+document.addEventListener('focusin', e => { if (e.target.matches?.(NUMBOX)) { justFocused = e.target; setTimeout(() => selAll(e.target), 0); } });
+// The click that focused the box would otherwise drop the selection, so select again once it ends.
+document.addEventListener('click', e => { if (e.target === justFocused) { justFocused = null; selAll(e.target); } }, true);
+document.addEventListener('focusout', e => { if (e.target === justFocused) justFocused = null; });
 $('#valForm').onsubmit = e => {
   e.preventDefault();
   const per = Math.max(0, Math.min(1e6, +$('#vPer').value || 0)), cur = okCur($('#vCur').value);
-  setDoc(doc(col('items'), 'settings'), { type: 'settings', per: Math.round(per * 1e6) / 1e6, cur }).catch(fail);
+  setDoc(doc(col('items'), 'settings'), { type: 'settings', per: Math.round(per * 1e6) / 1e6, cur }, { merge: true }).catch(fail);
   toast(per > 0 ? 'Point value saved. Balances now show their money value.' : 'Point value cleared. Only points are shown.');
 };
 $('#invite').onclick = async () => {

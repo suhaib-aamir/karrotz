@@ -184,3 +184,17 @@ details summary{cursor:pointer;font-weight:800;min-height:32px}
 .libacts .ln{background:var(--coralbg);color:var(--coral)}
 .it.blank{border-style:dashed;border-color:var(--blue)}
 .it.blank .pts{color:var(--blue)}
+/* golden stars */
+.stars{display:flex;align-items:center;gap:12px;font-size:14px}
+.stars .grow{flex:1}
+.stars small{display:block;color:var(--mute);font-size:13px}
+.stars i{display:block;height:8px;border-radius:9px;background:var(--soft);overflow:hidden;margin-top:4px}
+.stars u{display:block;height:100%;background:#f5b400;text-decoration:none}
+.sg{position:relative;display:grid;place-items:center;width:52px;height:52px;flex:none}
+.sg .star{position:absolute;inset:0;width:100%;height:100%;fill:#f5b400;stroke:#c98a00;stroke-width:1;filter:drop-shadow(0 2px 3px #c98a0055)}
+.sg b{position:relative;font:800 17px "Baloo 2",sans-serif;color:#5a3a00;margin-top:3px}
+.stars.big{border:2px solid var(--line);border-radius:18px;padding:10px 14px;background:color-mix(in srgb,#f5b400 12%,var(--card))}
+.stars.big .sg{width:68px;height:68px}.stars.big .sg b{font-size:22px}
+.sg.pop{animation:starpop 1s ease}
+@keyframes starpop{0%{transform:scale(1)}30%{transform:scale(1.6) rotate(-12deg)}60%{transform:scale(.9) rotate(8deg)}100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.sg.pop{animation:none}}

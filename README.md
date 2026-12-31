@@ -16,6 +16,7 @@ It is a plain website (HTML, CSS and JavaScript, with no build step for the app 
 - Board with a card per child: balance, today's points gained and lost, running timers, progress to the next reward.
 - Points menu in four parts: ways to earn (by category, with optional daily limits and per-child assignment), deductions, timed penalties and rewards (optionally timed, like 30 minutes of tablet time).
 - Activity groups: standard sets of activities you score through the day, such as Online classes (Disciplined, Obedient, Paid attention, Respectful…). Green activities add points and red ones take points away. Open a group from a child's card, pick one or more children and tap; each tap counts at once and can be undone. Parents create, rename, reorder and delete groups and their activities, and choose which children each group is for. The activity library has 15 ready-made groups to pick from (Online classes, School day, Homework time, Reading and learning, Morning routine, Bedtime, Mealtime, Chores, Screen time, Siblings and kindness, Manners and respect, Outings and car rides, Health and hygiene, Prayer and faith time, Sports and practice), each with positive and negative activities.
+- Golden stars: every 100 points a child earns becomes a golden star (parents can change the number). Deductions and spending don't take stars away, so stars show long-term progress.
 - Point value: give each point a money value in any of 20 currencies (for example 1 cent, or 2 cents). Balances, rewards and reports show the money value, and Redeem can pay points out as money.
 - Award or deduct for several children at once, or type a one-off reason and amount.
 - Undo after every action; delete any history entry and the points change back.
@@ -76,7 +77,7 @@ The Firebase SDK is bundled into `vendor/firebase.js` from `src/firebase-entry.j
 | Path | What it holds |
 | --- | --- |
 | `families/{id}` | Family name, owner, parent ids and display names |
-| `families/{id}/kids` | Each child's name, color and running point balance |
+| `families/{id}/kids` | Each child's name, color, running point balance (`bal`) and points earned toward golden stars (`earned`) |
 | `families/{id}/items` | The points menu, activity groups (`type: 'group'`, with their activities in `acts`) and the point value (`items/settings`: `per`, `cur`) |
 | `families/{id}/log` | Every award, deduction, penalty and reward, with the parent who made it |
 | `families/{id}/timers` | Running penalty and reward timers |
