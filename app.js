@@ -30,7 +30,7 @@ const GATES = ['config', 'loading', 'auth', 'nofam'];
 const DAY = 86400000;
 const LIVE_DAYS = 8;          // history kept live on screen; older entries load on request
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const VERSION = '1.8 (Jan 1, 2027)';   // shown in Setup so parents can check they have the latest
+const VERSION = '1.9 (Jan 1, 2027)';   // shown in Setup so parents can check they have the latest
 
 const STARTER = [
   ['earn', 'Made bed', 'Chores', 2, 0, 1], ['earn', 'Tidied bedroom', 'Chores', 5, 0, 1], ['earn', 'Helped with dishes', 'Chores', 5, 0, 0], ['earn', 'Fed the pet', 'Chores', 3, 0, 1], ['earn', 'Put laundry away', 'Chores', 3, 0, 1],
@@ -101,6 +101,9 @@ const col = c => collection(db, 'families', fid, c);
 const okColor = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : COLORS[0];
 const kids = () => [...S.kids.values()].sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)));
 const groups = () => [...S.items.values()].filter(i => i.type === 'group').sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)));
+const mineGroup = g => !!g?.by && g.by === uidMine();           // a group this helper made
+const teacherGroups = () => groups().filter(g => g.by);           // groups made by teachers and helpers
+const boardGroups = () => isHelper() ? groups() : groups().filter(g => !g.by);
 const gActs = g => Array.isArray(g?.acts) ? g.acts.filter(a => a && a.id && +a.pts) : [];
 const menuSize = () => [...S.items.values()].filter(i => ['earn', 'deduct', 'penalty', 'reward'].includes(i.type)).length;
 // Point value: stored as items/settings {type:'settings', per (money for one point), cur (currency code)}.
@@ -131,7 +134,9 @@ const dk = t => { const d = new Date(t); return d.getFullYear() + '-' + (d.getMo
 const today = () => dk(Date.now());
 const bal = k => Math.round(+S.kids.get(k)?.bal || 0);
 const kname = k => S.kids.get(k)?.name || 'Someone';
-const pname = id => fam?.names?.[id] || S.helpers.get(id)?.name || (id && id === uidMine() ? 'You' : 'A parent');
+const pname = id => fam?.names?.[id] || S.helpers.get(id)?.name || (id && id === uidMine() ? 'You' : isHelper() || (fam?.members || []).includes(id) ? 'A parent' : 'A former helper');
+// An entry given by a teacher or helper rather than a parent.
+const byTeacher = l => !!l.pid && !isHelper() && !(fam?.members || []).includes(l.pid);
 const fmtPts = p => (p > 0 ? '+' : p < 0 ? '−' : '') + Math.abs(p);
 const clampN = (v, max) => Math.max(0, Math.min(max, Math.round(+v || 0)));
 const tEnd = t => (+t.start || 0) + (+t.mins || 0) * 60000;
@@ -142,6 +147,7 @@ const avHTML = k => `<span class="av${okAvatar(k?.avatar) ? ' emo' : ''}">${okAv
 // Age is saved with the date it was entered, so it goes up by itself on later birthdays of that date.
 function kidAge(k) { const a = +k?.age; if (!(a >= 0) || k.age === '' || k.age == null) return null; return Math.floor(a + Math.max(0, Date.now() - (+k.ageAt || Date.now())) / (365.25 * DAY)); }
 function groupToday(k, gid) { const t = today(); let n = 0; for (const l of S.log.values()) if (l.kid === k && l.grp === gid && dk(l.ts) === t) n += +l.pts || 0; return n; }
+function teacherToday(k) { const t = today(); let up = 0, dn = 0; for (const l of S.log.values()) if (l.kid === k && dk(l.ts) === t && byTeacher(l)) { if (l.pts > 0) up += l.pts; else dn -= l.pts } return { up, dn }; }
 function todayNet(k) { const t = today(); let up = 0, dn = 0; for (const l of S.log.values()) if (l.kid === k && dk(l.ts) === t) { if (l.pts > 0) up += l.pts; else dn -= l.pts } return { up, dn }; }
 function usedToday(k, id) { const t = today(); let n = 0; for (const l of S.log.values()) if (l.kid === k && l.item === id && dk(l.ts) === t) n++; return n; }
 const ready = () => ['kids', 'items', 'log', 'timers'].every(c => loaded.has(c));
@@ -235,6 +241,14 @@ function openHelper(id) {
   };
   one('kids', (h.kids || []).slice(0, 30));
   one('items', (h.groups || []).slice(0, 30));
+  // The helper's own activity groups.
+  let own = new Set();
+  subs.push(onSnapshot(query(col('items'), where('by', '==', uidMine())), { includeMetadataChanges: true }, snap => {
+    const now = new Set(snap.docs.map(d => d.id));
+    for (const x of own) if (!now.has(x) && !(h.groups || []).includes(x)) S.items.delete(x);
+    snap.docs.forEach(d => S.items.set(d.id, { ...d.data(), id: d.id }));
+    own = now; queue();
+  }, err => console.warn('Own groups need the new Firebase rules.', err?.code)));
   subs.push(onSnapshot(query(col('log'), where('pid', '==', uidMine())), { includeMetadataChanges: true }, snap => {
     const m = new Map(); snap.docs.forEach(d => { const v = d.data(); if (+v.ts >= liveSince) m.set(d.id, { ...v, id: d.id }); });
     S.log = m; if (!snap.metadata.fromCache || m.size) loaded.add('log'); queue();
@@ -417,7 +431,7 @@ function renderBoard() {
       <div class="kh" data-open="${id}" role="button" tabindex="0" aria-label="Open ${esc(k.name)}'s page">${avHTML(k)}
         <div><h3>${esc(k.name)}</h3><p class="mute">${kidAge(k) != null ? `Age ${kidAge(k)} · ` : ''}Today <b class="up">+${t.up}</b> <b class="dn">−${t.dn}</b></p></div>
         <div class="bal"><strong class="num">${b}</strong><span>points</span>${moneyTag(b)}</div></div>
-      <div class="kb" data-starkid="${id}">${starsHTML(k.id)}${kidTimers(k.id).map(timerHTML).join('')}${nextGoal(k.id, b)}
+      <div class="kb" data-starkid="${id}">${starsHTML(k.id)}${kidTimers(k.id).map(timerHTML).join('')}${nextGoal(k.id, b)}${teacherLine(k.id)}
       ${groupBtns(k.id)}
       <div class="acts">
         <button class="e" type="button" data-sheet="earn" data-k="${id}">+ Earn</button><button class="d" type="button" data-sheet="deduct" data-k="${id}">− Deduct</button>
@@ -426,8 +440,13 @@ function renderBoard() {
   }).join('');
 }
 
+function teacherLine(k) {
+  const t = teacherToday(k);
+  if (!t.up && !t.dn) return '';
+  return `<button type="button" class="tline" data-tview="${esc(k)}"><span>🍎 From teachers today</span><b class="up">+${t.up}</b><b class="dn">−${t.dn}</b><span class="go">See</span></button>`;
+}
 function groupBtns(k) {
-  const G = groups().filter(g => forKid(g, k) && gActs(g).length);
+  const G = boardGroups().filter(g => forKid(g, k) && gActs(g).length);
   if (!G.length) return '';
   return `<div class="grps">${G.map(g => { const n = groupToday(k, g.id); return `<button type="button" data-group="${esc(g.id)}" data-k="${esc(k)}">${esc(g.name)}${n ? ` <b class="${n > 0 ? 'gup' : 'dn'}">${fmtPts(n)}</b>` : ''}</button>`; }).join('')}</div>`;
 }
@@ -435,7 +454,7 @@ function groupBtns(k) {
 // The board a teacher or helper sees: only their children and groups, and only their own points.
 function renderHelperBoard(K, el) {
   const h = myHelp();
-  const intro = `<div class="hbox"><p>You're helping <b>${esc(h?.familyName || 'a family')}</b>${h?.label ? ` as <b>${esc(h.label)}</b>` : ''}. Tap a group on a child's card to give or take away points. Only the children and groups a parent shared with you are shown.</p></div>`;
+  const intro = `<div class="hbox"><p>You're helping <b>${esc(h?.familyName || 'a family')}</b>${h?.label ? ` as <b>${esc(h.label)}</b>` : ''}. Tap a group on a child's card to give or take away points. You see only the children and groups a parent shared with you, plus any groups you make yourself below.</p></div>`;
   if (!K.length) {
     el.innerHTML = `<div class="empty" style="grid-column:1/-1">${ready() ? '<h2>Nothing shared with you yet</h2><p class="mute">Ask a parent to choose which children and activity groups you can use.</p>' : '<h2>Loading…</h2>'}</div>`;
   } else el.innerHTML = K.map(k => {
@@ -447,7 +466,12 @@ function renderHelperBoard(K, el) {
   }).join('');
   const mine = [...S.log.values()].sort((a, b) => b.ts - a.ts).slice(0, 40);
   $('#helperTop').innerHTML = intro;
-  $('#helperBox').innerHTML = `<h2>Your recent points</h2><div class="list">${mine.map(l => logRow(l, true)).join('') || '<p class="mute">Nothing yet.</p>'}</div>
+  const own = groups().filter(mineGroup);
+  $('#helperBox').innerHTML = `<div class="box" style="margin-bottom:20px"><h3>Your own rewards and penalties</h3>
+    <p class="mute small">Make your own activity groups, for example Classroom or Homework. Add green activities that give points and red ones that take points away, and change or remove them whenever you like. The parents can see these groups and every point you give.</p>
+    <div class="list">${own.map(g => { const A = gActs(g), pos = A.filter(a => a.pts > 0).length; return `<div class="row"><div class="grow"><b>${esc(g.name)}</b><small><span class="gup">${pos} positive</span> · <span class="dn">${A.length - pos} negative</span> · ${Array.isArray(g.kids) && g.kids.length ? esc(g.kids.map(kname).join(', ')) : 'all your children'}</small></div><button type="button" data-edit-group="${esc(g.id)}">Edit</button></div>`; }).join('') || '<p class="mute small">You have not made any yet.</p>'}</div>
+    <div class="ctl"><button type="button" class="primary" data-edit-group="" ${K.length ? '' : 'disabled'}>Make a new group</button></div></div>
+    <h2>Your recent points</h2><div class="list">${mine.map(l => logRow(l, true)).join('') || '<p class="mute">Nothing yet.</p>'}</div>
     <div class="box" style="margin-top:20px"><h3>Your account</h3><p class="mute small">Signed in as ${esc(me?.displayName || 'helper')} (${esc(me?.email || '')}). Karrotz version ${VERSION}.</p>
     <div class="ctl"><button type="button" data-helper-leave>Stop helping this family</button><button type="button" id="hRename">Change your name</button><button type="button" data-signout>Sign out</button><button type="button" class="danger" data-delete-me>Delete account</button></div>
     <p class="mute small">Want your own family board too? <button type="button" class="link" data-new-fam>Start a family</button></p></div>`;
@@ -478,20 +502,33 @@ function renderKid() {
 }
 
 function logRow(l, full) {
-  return `<div class="row"><div class="grow"><b>${esc(l.name)}</b><small>${full ? `<span class="dot" style="--c:${okColor(S.kids.get(l.kid)?.color)}"></span>${esc(kname(l.kid))} · ` : ''}${esc(KINDS[l.type] || '')}${l.cat && l.type !== 'reward' && l.type !== 'adjust' ? ' · ' + esc(l.cat) : ''}${+l.mins ? ' · ' + (+l.mins) + ' min' : ''} · ${new Date(l.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${l.pid ? ' · by ' + esc(pname(l.pid)) : ''}${l.note ? ' · “' + esc(l.note) + '”' : ''}</small></div>
+  return `<div class="row${byTeacher(l) ? ' tchr' : ''}"><div class="grow"><b>${esc(l.name)}</b><small>${full ? `<span class="dot" style="--c:${okColor(S.kids.get(l.kid)?.color)}"></span>${esc(kname(l.kid))} · ` : ''}${esc(KINDS[l.type] || '')}${l.cat && l.type !== 'reward' && l.type !== 'adjust' ? ' · ' + esc(l.cat) : ''}${+l.mins ? ' · ' + (+l.mins) + ' min' : ''} · ${new Date(l.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${l.pid ? ' · by ' + esc(pname(l.pid)) : ''}${l.note ? ' · “' + esc(l.note) + '”' : ''}</small></div>
     <span class="pts ${l.pts > 0 ? 'up' : l.pts < 0 ? 'dn' : ''}">${l.pts ? fmtPts(l.pts) : '·'}</span>${full ? `<button type="button" class="x" data-dellog="${esc(l.id)}" aria-label="Delete this entry">×</button>` : ''}</div>`;
 }
 
-const histRows = () => { const k = $('#hKid').value, t = $('#hType').value; return allLogs().filter(l => (!k || l.kid === k) && (!t || l.type === t)); };
+const histRows = () => {
+  const k = $('#hKid').value, t = $('#hType').value, w = $('#hBy').value;
+  const okBy = l => !w || (w === 'p' ? !byTeacher(l) : w === 't' ? byTeacher(l) : l.pid === w);
+  return allLogs().filter(l => (!k || l.kid === k) && (!t || l.type === t) && okBy(l));
+};
 function renderHistory() {
   const sel = $('#hKid'), cur = sel.value, K = kids(), sig = K.map(k => k.id + k.name).join();
   if (sel.dataset.sig !== sig && document.activeElement !== sel) { sel.innerHTML = '<option value="">Everyone</option>' + K.map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join(''); sel.value = K.some(k => k.id === cur) ? cur : ''; sel.dataset.sig = sig; }
+  const by = $('#hBy'), bcur = by.value, H = [...S.helpers.values()], bsig = H.map(h => h.id + h.name).join();
+  if (by.dataset.sig !== bsig && document.activeElement !== by) { by.innerHTML = '<option value="">Anyone</option><option value="p">Parents</option><option value="t">Teachers and helpers</option>' + H.map(h => `<option value="${esc(h.id)}">${esc(h.name || 'Helper')}</option>`).join(''); by.value = [...by.options].some(o => o.value === bcur) ? bcur : ''; by.dataset.sig = bsig; }
   const R = histRows(), shown = R.slice(0, ui.hMore); let last = '', h = '';
   for (const l of shown) { const d = dk(l.ts); if (d !== last) { last = d; h += `<p class="day">${new Date(l.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</p>`; } h += logRow(l, true); }
   const more = R.length > shown.length ? `Show more (${R.length - shown.length})` : olderDone ? '' : 'Load older entries';
   $('#hList').innerHTML = (h ? `<div class="list">${h}</div>` : `<p class="mute">No entries in the last ${LIVE_DAYS} days.</p>`) + (more ? `<div class="ctl"><button type="button" data-more>${more}</button></div>` : '');
 }
 
+// Per teacher: points given and taken in the period.
+function teacherSum(L) {
+  const by = {};
+  for (const l of L) if (byTeacher(l) && (l.type === 'earn' || l.type === 'deduct')) { const o = by[l.pid] = by[l.pid] || [0, 0]; if (l.pts > 0) o[0] += l.pts; else o[1] -= l.pts; }
+  const E = Object.entries(by);
+  return E.length ? `<p class="tsum">🍎 <b>From teachers:</b> ${E.map(([id, [u, d]]) => `${esc(pname(id))} <b class="up">+${u}</b> <b class="dn">−${d}</b>`).join(' · ')}</p>` : '';
+}
 let reportBusy = false;
 function renderReport() {
   document.querySelectorAll('#rPeriod button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.p === ui.period));
@@ -522,6 +559,7 @@ function renderReport() {
       <div class="stats"><div><strong class="up">${up ? '+' + up : 0}</strong><span>earned</span></div><div><strong class="dn">${dn ? '−' + dn : 0}</strong><span>deducted</span></div><div><strong>${spent}</strong><span>spent on rewards</span></div><div><strong>${mins}</strong><span>penalty minutes</span></div></div>
       <div class="cat mute" style="font-weight:800"><span></span><span class="l">Deducted</span><span>Earned</span></div>
       ${[...CATS.filter(c => cat[c]), ...Object.keys(cat).filter(c => !CATS.includes(c)).sort()].map(c => `<div class="cat"><span>${esc(c)}</span><span class="l"><i style="width:${cat[c][0] / mx * 100}%"></i></span><span class="r"><i style="width:${cat[c][1] / mx * 100}%"></i></span></div><div class="cat mute" style="margin-top:-6px"><span></span><span class="l">${cat[c][0] ? '−' + cat[c][0] : ''}</span><span>${cat[c][1] ? '+' + cat[c][1] : ''}</span></div>`).join('') || '<p class="mute">No activity in this period.</p>'}
+      ${teacherSum(L)}
       <p style="margin-top:8px"><b>Most often earned:</b> ${tops(top)}</p><p><b>Most often lost:</b> ${tops(bad)}</p>
       <p class="tip">${pos + neg ? `<b>${pos}</b> positive moments and <b>${neg}</b> corrections${ratio ? ` — about <b>${ratio} to 1</b>` : ''}. ` : ''}Many parenting programs suggest aiming for at least 4 or 5 positives for every correction.</p></div>`;
   }).join('');
@@ -542,10 +580,15 @@ function renderSetup() {
   $('#starter').hidden = !!menuSize(); $('#starter').disabled = !ready();
   const gName = id => S.items.get(id)?.name, kName = id => S.kids.get(id)?.name;
   $('#sHelpers').innerHTML = [...S.helpers.values()].sort((a, b) => (a.added || 0) - (b.added || 0)).map(h => {
-    const ks = (h.kids || []).map(kName).filter(Boolean), gs2 = (h.groups || []).map(gName).filter(Boolean);
+    const ks = (h.kids || []).map(kName).filter(Boolean), gs2 = [...(h.groups || []).map(gName), ...teacherGroups().filter(g => g.by === h.id).map(g => g.name + ' (their own)')].filter(Boolean);
     return `<div class="row"><div class="grow"><b>${esc(h.name || 'Helper')}</b><small>${esc(h.label || '')}${h.label ? ' · ' : ''}${ks.length ? esc(ks.join(', ')) : 'no children'} · ${gs2.length ? esc(gs2.join(', ')) : 'no groups'}</small></div><button type="button" data-edit-helper="${esc(h.id)}">Edit</button></div>`;
   }).join('') || '<p class="mute small">No teachers or helpers yet.</p>';
-  const G = groups();
+  const TG = teacherGroups();
+  $('#sTGroups').innerHTML = TG.length ? `<p class="grp">Made by teachers and helpers</p>` + TG.map(g => {
+    const A = gActs(g), pos = A.filter(a => a.pts > 0).length;
+    return `<div class="row tchr"><div class="grow"><b>${esc(g.name)}</b><small>By ${esc(pname(g.by))} · <span class="gup">${pos} positive</span> · <span class="dn">${A.length - pos} negative</span></small></div><button type="button" data-edit-group="${esc(g.id)}">View</button></div>`;
+  }).join('') : '';
+  const G = boardGroups();
   $('#sGroups').innerHTML = G.map((g, i) => {
     const A = gActs(g), pos = A.filter(a => a.pts > 0).length, neg = A.length - pos;
     const who = Array.isArray(g.kids) && g.kids.length ? g.kids.map(k => esc(kname(k))).join(', ') : 'Everyone';
@@ -659,7 +702,7 @@ function openGroup(gid, k) {
   drawGroup(); const d = $('#gsheet'); if (!d.open) d.showModal();
 }
 function drawGroup() {
-  const d = $('#gsheet'), G = groups().filter(g => gActs(g).length), K = kids();
+  const d = $('#gsheet'), G = boardGroups().filter(g => gActs(g).length), K = kids();
   let g = S.items.get(gs.gid);
   if (!g || g.type !== 'group') { if (d.open) d.close(); return; }
   const sel = [...gs.kids].filter(k => S.kids.has(k) && forKid(g, k));
@@ -676,7 +719,7 @@ function drawGroup() {
    ${pos.length ? `<p class="grp gup">Positive</p><div class="gacts">${pos.map(btn).join('')}</div>` : ''}
    ${neg.length ? `<p class="grp dn">Negative</p><div class="gacts">${neg.map(btn).join('')}</div>` : ''}
    ${sel.length ? '' : '<p class="mute">Pick a child first.</p>'}
-   </div><div class="df">${isHelper() ? '' : `<button type="button" data-gedit="${esc(g.id)}">Edit this group</button>`}<button type="button" class="primary" data-gclose>Done</button></div>`;
+   </div><div class="df">${isHelper() && !mineGroup(g) ? '' : `<button type="button" data-gedit="${esc(g.id)}">Edit this group</button>`}<button type="button" class="primary" data-gclose>Done</button></div>`;
 }
 $('#gsheet').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -710,7 +753,8 @@ function editGroup(id) {
   };
   d.innerHTML = `<form id="ef"><div class="dh"><h2>${g ? 'Edit group' : 'New activity group'}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
   <div class="db"><label>Group name<input id="gName" required maxlength="40" value="${esc(g?.name || '')}" placeholder="Online classes" autocomplete="off"></label>
-  ${K.length ? `<div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Who is it for? (none ticked = everyone)</p><div class="checks">${K.map(k => `<label><input type="checkbox" value="${esc(k.id)}" ${Array.isArray(g?.kids) && g.kids.includes(k.id) ? 'checked' : ''}>${esc(k.name)}</label>`).join('')}</div></div>` : ''}
+  ${g?.by && !isHelper() ? `<p class="tip">Made by <b>${esc(pname(g.by))}</b>, a teacher or helper. Any change you make here is what they will see too.</p>` : ''}
+  ${K.length ? `<div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Who is it for? (none ticked = ${isHelper() ? 'all your children' : 'everyone'})</p><div class="checks">${K.map(k => `<label><input type="checkbox" value="${esc(k.id)}" ${Array.isArray(g?.kids) && g.kids.includes(k.id) ? 'checked' : ''}>${esc(k.name)}</label>`).join('')}</div></div>` : ''}
   <div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Activities: <span class="gup">+ green adds points</span>, <span class="dn">− red takes points away</span>. Tap the sign to switch.</p>
   <div id="gRows" class="list"></div><datalist id="libActs">${LIB_ACTS.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
   <div class="ctl"><button type="button" class="gaddp" data-add="1">+ Positive activity</button><button type="button" class="gaddn" data-add="-1">− Negative activity</button></div></div>
@@ -735,15 +779,16 @@ function editGroup(id) {
     const name = $('#gName').value.trim().slice(0, 40); if (!name) return;
     const acts = rows.map(a => ({ id: String(a.id), name: a.name.trim().slice(0, 50), pts: Math.round(a.pts) })).filter(a => a.name && a.pts);
     if (!acts.length) { $('#gErr').textContent = 'Add at least one activity with a name.'; return; }
-    const o = { type: 'group', name, acts, kids: [...d.querySelectorAll('.checks input:checked')].map(x => x.value), order: g ? +g.order || 0 : groups().length };
-    setDoc(g ? doc(col('items'), g.id) : doc(col('items')), o).catch(fail); d.close();
+    const o = { type: 'group', name, acts, kids: [...d.querySelectorAll('.checks input:checked')].map(x => x.value).filter(k => S.kids.has(k)), order: g ? +g.order || 0 : groups().length };
+    if (isHelper()) o.by = uidMine(); else if (g?.by) o.by = g.by;
+    setDoc(g ? doc(col('items'), g.id) : doc(col('items')), o).catch(e => { console.error(e); toast(isHelper() && e?.code?.includes('permission') ? 'Your own groups need the new Firebase rules. Ask a parent to publish them (see the README).' : 'That could not be saved.'); }); d.close();
     if (!g) toast(`Group “${name}” added. Open it from a child's card.`);
   };
   const x = d.querySelector('[data-delgroup]');
   if (x) x.onclick = async () => { d.close(); if (await ask(`Delete the group “${g.name}”? Points already given stay in History.`, 'Delete', 1)) deleteDoc(doc(col('items'), g.id)).catch(fail); };
 }
 function moveGroup(id, dir) {
-  const G = groups(), i = G.findIndex(g => g.id === id), j = i + dir;
+  const G = boardGroups(), i = G.findIndex(g => g.id === id), j = i + dir;
   if (i < 0 || j < 0 || j >= G.length) return;
   [G[i], G[j]] = [G[j], G[i]];
   const b = writeBatch(db);
@@ -1105,7 +1150,7 @@ $('#joinFam').onsubmit = async e => {
 
 /* ---------- global events ---------- */
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-sheet],[data-open],[data-back],[data-do],[data-tadd],[data-tend],[data-dellog],[data-edit-kid],[data-edit-item],[data-edit-group],[data-group],[data-gmove],[data-starter],[data-more],[data-rmparent],[data-signout],[data-ctx],[data-edit-helper],[data-helper-leave],[data-delete-me],[data-new-fam]');
+  const b = e.target.closest('[data-sheet],[data-open],[data-back],[data-do],[data-tadd],[data-tend],[data-dellog],[data-edit-kid],[data-edit-item],[data-edit-group],[data-tview],[data-group],[data-gmove],[data-starter],[data-more],[data-rmparent],[data-signout],[data-ctx],[data-edit-helper],[data-helper-leave],[data-delete-me],[data-new-fam]');
   if (!b || (b.closest('dialog') && b.dataset.ctx === undefined)) return;
   const D = b.dataset;
   if (D.sheet) openSheet(D.sheet, D.k);
@@ -1118,6 +1163,7 @@ document.addEventListener('click', async e => {
   else if (D.editKid !== undefined) editKid(D.editKid);
   else if (D.editItem) editItem(D.editItem);
   else if (D.editGroup !== undefined) editGroup(D.editGroup);
+  else if (D.tview !== undefined) { renderHistory(); $('#hKid').value = D.tview; $('#hBy').value = 't'; ui.hMore = 200; location.hash = '#history'; render(); }
   else if (D.group) openGroup(D.group, D.k);
   else if (D.gmove) moveGroup(D.gmove, +D.dir);
   else if (D.starter !== undefined) loadStarter();
@@ -1144,7 +1190,7 @@ $('#famBtn').onclick = () => {
     <div class="db list">${fams.map(f => opt('p:' + f.id, f.name, 'Parent')).join('')}${helps.map(h => opt('h:' + h.fid, h.familyName || 'Family', 'Helper' + (h.label ? ' · ' + h.label : ''))).join('')}</div>`;
   d.onclick = null; d.oncancel = null; d.showModal();
 };
-$('#hKid').onchange = $('#hType').onchange = () => { ui.hMore = 200; render(); };
+$('#hKid').onchange = $('#hType').onchange = $('#hBy').onchange = () => { ui.hMore = 200; render(); };
 $('#hCopy').onclick = async () => {
   const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
   const csv = ['Date,Child,Kind,Item,Category,Points,Minutes,By,Note'].concat(histRows().map(l => [new Date(l.ts).toLocaleString(), kname(l.kid), KINDS[l.type] || l.type, l.name, l.cat, l.pts, l.mins || '', l.pid ? pname(l.pid) : '', l.note].map(q).join(','))).join('\n');

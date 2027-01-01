@@ -236,3 +236,10 @@ fieldset.rep legend{font-weight:800;padding:0 6px}
 .top h1 .wm{padding-top:.2em}
 .top h1 .wm .sp svg{width:.42em;height:.42em}
 .bigwm{font:600 clamp(48px,12vw,72px)/1 Fredoka,"Baloo 2",sans-serif;padding-top:.2em;color:var(--ink);margin:4px 0 0}
+
+/* Points from teachers and helpers */
+.tline{display:flex;align-items:center;gap:8px;width:100%;margin:8px 0 0;padding:8px 12px;border-radius:12px;background:#fff7ec;border:1px solid #ffd9b0;font:700 14px Nunito,sans-serif;color:var(--ink);text-align:left}
+.tline span:first-child{flex:1}
+.tline .go{color:var(--blue);font-weight:800}
+.row.tchr{box-shadow:inset 4px 0 0 #ff9a3c}
+.tsum{margin:8px 0 0;padding:8px 12px;border-radius:12px;background:#fff7ec}

@@ -139,6 +139,21 @@ await t('a helper cannot rename a child', () => assertFails(updateDoc(doc(T, 'fa
 await t('a helper can list their own entries', () => assertSucceeds(getDocs(query(collection(T, 'families/h1/log'), where('pid', '==', 'teacher')))));
 await t('a helper cannot delete a parent\'s entry', () => assertFails(deleteDoc(doc(T, 'families/h1/log/pl'))));
 await t('a helper can undo their own entry', () => assertSucceeds(deleteDoc(doc(T, 'families/h1/log/t1'))));
+// A helper's own activity groups.
+const og = (o = {}) => ({ type: 'group', name: 'Classroom', kids: ['ka'], acts: [{ id: 'c1', name: 'Helped a friend', pts: 3 }], order: 100, by: 'teacher', ...o });
+await t('a helper makes their own group', () => assertSucceeds(setDoc(doc(T, 'families/h1/items/tg'), og())));
+await t('a helper cannot make a group in someone else\'s name', () => assertFails(setDoc(doc(T, 'families/h1/items/tg2'), og({ by: 'pat' }))));
+await t('a helper\'s group only covers their children', () => assertFails(setDoc(doc(T, 'families/h1/items/tg3'), og({ kids: ['kb'] }))));
+await t('a helper cannot add other kinds of menu items', () => assertFails(setDoc(doc(T, 'families/h1/items/tg4'), og({ type: 'reward' }))));
+await t('a helper reads their own group', () => assertSucceeds(getDoc(doc(T, 'families/h1/items/tg'))));
+await t('a helper lists their own groups', () => assertSucceeds(getDocs(query(collection(T, 'families/h1/items'), where('by', '==', 'teacher')))));
+await t('a helper gives points from their own group', () => assertSucceeds(give('t6', { grp: 'tg', pts: 3 })));
+await t('a helper changes their own group', () => assertSucceeds(setDoc(doc(T, 'families/h1/items/tg'), og({ acts: [{ id: 'c1', name: 'Helped a friend', pts: 5 }, { id: 'c2', name: 'Talking in class', pts: -2 }] }))));
+await t('a helper cannot change a parent\'s group', () => assertFails(setDoc(doc(T, 'families/h1/items/ga'), og())));
+await t('a helper cannot delete a parent\'s group', () => assertFails(deleteDoc(doc(T, 'families/h1/items/ga'))));
+await t('a parent sees the helper\'s group and points', async () => { await assertSucceeds(getDoc(doc(P, 'families/h1/items/tg'))); await assertSucceeds(getDoc(doc(P, 'families/h1/log/t6'))); });
+await t('a helper deletes their own group', () => assertSucceeds(deleteDoc(doc(T, 'families/h1/items/tg'))));
+await t('then its activities can no longer be used', () => assertFails(give('t7', { grp: 'tg' })));
 await t('a helper cannot change what they may do', () => assertFails(updateDoc(doc(T, 'families/h1/helpers/teacher'), { kids: ['ka', 'kb'] })));
 await t('a helper can change their own name', () => assertSucceeds(updateDoc(doc(T, 'families/h1/helpers/teacher'), { name: 'Mrs. Lee' })));
 await t('a parent can see helpers', () => assertSucceeds(getDocs(collection(P, 'families/h1/helpers'))));

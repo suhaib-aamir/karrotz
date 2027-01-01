@@ -8,6 +8,8 @@ rules_version = '2';
 // families/{fid}/helpers/{their uid} listing the children and activity groups
 // they may use. They can read only those children and groups, add points from
 // those groups, and see and undo only the entries they made themselves.
+// A helper can also make their own activity groups (items with by == their uid)
+// for their children, and change or delete only those.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -44,8 +46,13 @@ service cloud.firestore {
     function helperRead(fid, col, id) {
       return isHelper(fid) && (
         (col == 'kids' && id in helper(fid).kids)
-        || (col == 'items' && id in helper(fid).groups)
+        || (col == 'items' && (id in helper(fid).groups || resource.data.get('by', '') == request.auth.uid))
         || (col == 'log' && resource.data.pid == request.auth.uid));
+    }
+    // An activity group a helper made for themselves.
+    function ownGroup(fid, gid) {
+      let p = /databases/$(database)/documents/families/$(fid)/items/$(gid);
+      return gid is string && exists(p) && get(p).data.get('by', '') == request.auth.uid;
     }
     // A helper adds points from one of their groups to one of their children,
     // changing the child's balance by a bounded amount.
@@ -56,7 +63,7 @@ service cloud.firestore {
           && d.keys().hasOnly(['kid', 'type', 'item', 'name', 'cat', 'pts', 'mins', 'note', 'ts', 'pid', 'grp'])
           && d.pid == request.auth.uid
           && d.kid in helper(fid).kids
-          && d.grp in helper(fid).groups
+          && (d.grp in helper(fid).groups || ownGroup(fid, d.grp))
           && ((d.type == 'earn' && d.pts > 0) || (d.type == 'deduct' && d.pts < 0))
           && within(d.pts, 1000)
           && d.mins == 0)
@@ -64,7 +71,15 @@ service cloud.firestore {
           && id in helper(fid).kids
           && d.diff(resource.data).affectedKeys().hasOnly(['bal', 'earned'])
           && within(d.get('bal', 0) - resource.data.get('bal', 0), 1000)
-          && within(d.get('earned', 0) - resource.data.get('earned', 0), 1000)));
+          && within(d.get('earned', 0) - resource.data.get('earned', 0), 1000))
+        || (col == 'items'
+          && (resource == null || resource.data.get('by', '') == request.auth.uid)
+          && d.keys().hasOnly(['type', 'name', 'acts', 'kids', 'order', 'by'])
+          && d.type == 'group' && d.by == request.auth.uid
+          && shortText(d.name, 40)
+          && d.acts is list && d.acts.size() <= 40
+          && d.kids is list && d.kids.toSet().difference(helper(fid).kids.toSet()).size() == 0
+          && d.get('order', 0) is int));
     }
 
     // A parent already in the family renames it, updates their own display
@@ -124,7 +139,8 @@ service cloud.firestore {
       match /{col}/{id} {
         allow read: if isMember(fid) || helperRead(fid, col, id);
         allow delete: if isMember(fid)
-          || (col == 'log' && isHelper(fid) && resource.data.pid == request.auth.uid);
+          || (col == 'log' && isHelper(fid) && resource.data.pid == request.auth.uid)
+          || (col == 'items' && isHelper(fid) && resource.data.get('by', '') == request.auth.uid);
         allow create, update: if (isMember(fid)
           && col in ['kids', 'items', 'log', 'timers', 'reports']
           && request.resource.data.keys().size() <= 20

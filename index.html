@@ -85,6 +85,7 @@
     <div class="ctl">
       <label>Child<select id="hKid"><option value="">Everyone</option></select></label>
       <label>Kind<select id="hType"><option value="">Everything</option><option value="earn">Earned</option><option value="deduct">Deductions</option><option value="penalty">Penalties</option><option value="reward">Rewards</option><option value="adjust">Adjustments</option></select></label>
+      <label>Given by<select id="hBy"><option value="">Anyone</option></select></label>
       <button id="hCopy" type="button">Copy as CSV</button>
     </div>
     <div id="hList"></div>
@@ -152,6 +153,7 @@
     <h2>Activity groups</h2>
     <p class="mute" style="margin:10px 0">Standard sets of activities you score through the day, such as Online classes. Green activities add points and red ones take points away. Open a group from a child's card.</p>
     <div id="sGroups" class="list"></div>
+    <div id="sTGroups" class="list"></div>
     <div class="ctl"><button class="primary" type="button" id="addGroup">Add a group</button><button type="button" id="starterGroups">Browse activity library</button></div>
     <div class="grid2" style="margin-top:20px">
       <div class="box">
