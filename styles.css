@@ -229,8 +229,10 @@ fieldset.rep legend{font-weight:800;padding:0 6px}
 .wdone .sg{width:84px;height:84px}.wdone .sg b{font-size:26px}
 .wdone ul{margin:0;padding-left:20px;display:grid;gap:8px}
 /* wordmark: the two r's are carrots */
-.wm{white-space:nowrap}
-.wm .cr{display:inline-block;height:1em;width:.48em;vertical-align:-.2em;margin:0 0 0 -.01em}
-.wm .cr+.cr{margin-right:-.06em}
-.top h1 .wm .cr{width:.48em;height:1em;flex:none}
-.bigwm{font:800 clamp(48px,12vw,72px)/1 "Baloo 2",sans-serif;color:var(--ink);margin:4px 0 0}
+.wm{white-space:nowrap;font-family:Fredoka,"Baloo 2",sans-serif;font-weight:600;letter-spacing:-.01em}
+.wm .sp{position:relative;display:inline-block;color:#ff7a1a}
+.wm .sp svg{position:absolute;left:50%;top:-.02em;width:.42em;height:.42em;transform:translateX(-35%)}
+.top h1 .wm .sp{color:#ffb27a}
+.top h1 .wm{padding-top:.2em}
+.top h1 .wm .sp svg{width:.42em;height:.42em}
+.bigwm{font:600 clamp(48px,12vw,72px)/1 Fredoka,"Baloo 2",sans-serif;padding-top:.2em;color:var(--ink);margin:4px 0 0}
