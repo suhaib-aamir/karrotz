@@ -30,7 +30,7 @@ const GATES = ['config', 'loading', 'auth', 'nofam'];
 const DAY = 86400000;
 const LIVE_DAYS = 8;          // history kept live on screen; older entries load on request
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const VERSION = '1.6 (Jan 1, 2027)';   // shown in Setup so parents can check they have the latest
+const VERSION = '1.7 (Jan 1, 2027)';   // shown in Setup so parents can check they have the latest
 
 const STARTER = [
   ['earn', 'Made bed', 'Chores', 2, 0, 1], ['earn', 'Tidied bedroom', 'Chores', 5, 0, 1], ['earn', 'Helped with dishes', 'Chores', 5, 0, 0], ['earn', 'Fed the pet', 'Chores', 3, 0, 1], ['earn', 'Put laundry away', 'Chores', 3, 0, 1],
