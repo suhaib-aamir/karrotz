@@ -6,14 +6,16 @@
 //                              groups (type 'group': name, order, kids, acts[{id, name, pts}])
 //   families/{fid}/log/{id}    every award, deduction, penalty and reward, with the parent's uid
 //   families/{fid}/timers/{id} running penalty and reward timers
-//   invites/{code}             one-time codes to join a family
+//   families/{fid}/helpers/{uid}  teachers and helpers: which children and groups they may use
+//   families/{fid}/reports/{kid}  email reports for a child: email, freq[], tz (parents only)
+//   invites/{code}             one-time codes to join a family (as a parent, or as a helper with role 'helper')
 
 import {
   initializeApp, getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword,
   sendPasswordResetEmail, updateProfile, signOut, deleteUser, connectAuthEmulator,
   reauthenticateWithCredential, EmailAuthProvider,
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
-  collection, doc, query, where, orderBy, limit, onSnapshot, getDoc, getDocs, setDoc, updateDoc,
+  collection, collectionGroup, doc, query, where, orderBy, limit, onSnapshot, getDoc, getDocs, setDoc, updateDoc,
   deleteDoc, writeBatch, increment, arrayUnion, arrayRemove, Timestamp
 } from './vendor/firebase.js';
 import { firebaseConfig } from './firebase-config.js';
@@ -28,7 +30,7 @@ const GATES = ['config', 'loading', 'auth', 'nofam'];
 const DAY = 86400000;
 const LIVE_DAYS = 8;          // history kept live on screen; older entries load on request
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const VERSION = '1.5 (Dec 31, 2026)';   // shown in Setup so parents can check they have the latest
+const VERSION = '1.6 (Jan 1, 2027)';   // shown in Setup so parents can check they have the latest
 
 const STARTER = [
   ['earn', 'Made bed', 'Chores', 2, 0, 1], ['earn', 'Tidied bedroom', 'Chores', 5, 0, 1], ['earn', 'Helped with dishes', 'Chores', 5, 0, 0], ['earn', 'Fed the pet', 'Chores', 3, 0, 1], ['earn', 'Put laundry away', 'Chores', 3, 0, 1],
@@ -74,14 +76,20 @@ const LIBRARY = [
     ['Poor sportsmanship', -3], ['Skipped practice', -2], ['Gave up early', -1]]]
 ];
 const LIB_ACTS = [...new Set(LIBRARY.flatMap(g => g[2].map(a => a[0])))].sort();
+const AVATARS = ['🦁', '🐼', '🐯', '🦊', '🐨', '🐸', '🐵', '🦄', '🐧', '🐰', '🐻', '🐶', '🐱', '🐢', '🦋', '🐝', '🦉', '🐬', '🚀', '⚽', '🎨', '🌸', '🌈', '⭐'];
+const FREQS = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['quarterly', 'Quarterly'], ['annual', 'Yearly']];
 const CURRENCIES = ['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'NZD', 'PKR', 'INR', 'SAR', 'AED', 'QAR', 'KWD', 'MYR', 'SGD', 'TRY', 'EGP', 'ZAR', 'NGN', 'BDT', 'IDR'];
 
 /* ---------- state ---------- */
-const S = { kids: new Map(), items: new Map(), log: new Map(), timers: new Map() };
+const S = { kids: new Map(), items: new Map(), log: new Map(), timers: new Map(), helpers: new Map(), reports: new Map() };
 const older = new Map();        // log entries loaded on request, outside the live window
 let olderFrom = null;           // older entries are complete from this time onward (0 = everything)
 let olderDone = false;
 let auth, db, me = null, fams = [], fid = null, fam = null;
+// Families this user helps with as a teacher or helper, and which role is open now.
+let helps = [], role = 'parent', famsReady = false, helpsReady = false, helpsUnsub = null;
+const isHelper = () => role === 'helper';
+const myHelp = () => helps.find(h => h.fid === fid) || null;
 let famUnsub = null, subs = [], loaded = new Set(), liveSince = 0, firstLog = false, retries = 0, retryT = 0;
 const ui = { view: 'home', kid: null, period: 7, tab: 'earn', hMore: 200, gate: 'loading' };
 
@@ -123,12 +131,16 @@ const dk = t => { const d = new Date(t); return d.getFullYear() + '-' + (d.getMo
 const today = () => dk(Date.now());
 const bal = k => Math.round(+S.kids.get(k)?.bal || 0);
 const kname = k => S.kids.get(k)?.name || 'Someone';
-const pname = id => fam?.names?.[id] || (id && id === uidMine() ? 'You' : 'A parent');
+const pname = id => fam?.names?.[id] || S.helpers.get(id)?.name || (id && id === uidMine() ? 'You' : 'A parent');
 const fmtPts = p => (p > 0 ? '+' : p < 0 ? '−' : '') + Math.abs(p);
 const clampN = (v, max) => Math.max(0, Math.min(max, Math.round(+v || 0)));
 const tEnd = t => (+t.start || 0) + (+t.mins || 0) * 60000;
 const kidTimers = k => [...S.timers.values()].filter(t => t.kid === k && Date.now() - tEnd(t) < 6 * 3600000).sort((a, b) => tEnd(a) - tEnd(b));
 const initial = n => esc((String(n || '?').trim()[0] || '?').toUpperCase());
+const okAvatar = a => AVATARS.includes(a) ? a : '';
+const avHTML = k => `<span class="av${okAvatar(k?.avatar) ? ' emo' : ''}">${okAvatar(k?.avatar) || initial(k?.name)}</span>`;
+// Age is saved with the date it was entered, so it goes up by itself on later birthdays of that date.
+function kidAge(k) { const a = +k?.age; if (!(a >= 0) || k.age === '' || k.age == null) return null; return Math.floor(a + Math.max(0, Date.now() - (+k.ageAt || Date.now())) / (365.25 * DAY)); }
 function groupToday(k, gid) { const t = today(); let n = 0; for (const l of S.log.values()) if (l.kid === k && l.grp === gid && dk(l.ts) === t) n += +l.pts || 0; return n; }
 function todayNet(k) { const t = today(); let up = 0, dn = 0; for (const l of S.log.values()) if (l.kid === k && dk(l.ts) === t) { if (l.pts > 0) up += l.pts; else dn -= l.pts } return { up, dn }; }
 function usedToday(k, id) { const t = today(); let n = 0; for (const l of S.log.values()) if (l.kid === k && l.item === id && dk(l.ts) === t) n++; return n; }
@@ -158,27 +170,75 @@ function start() {
   if (join) { try { sessionStorage.setItem('fp-join', join.toUpperCase().slice(0, 8)); } catch (e) { } }
   onAuthStateChanged(auth, user => {
     me = user;
-    stopFamily(); if (famUnsub) { famUnsub(); famUnsub = null; }
-    fams = []; fid = null; fam = null;
+    stopFamily(); if (famUnsub) { famUnsub(); famUnsub = null; } if (helpsUnsub) { helpsUnsub(); helpsUnsub = null; }
+    fams = []; helps = []; fid = null; fam = null; role = 'parent'; famsReady = helpsReady = false;
     if (!user) { ui.gate = 'auth'; render(); return; }
     ui.gate = 'loading'; render();
     // Families only count once the server has them: a family created a moment ago on this
     // device is not readable by the security rules until the server has saved it.
     famUnsub = onSnapshot(query(collection(db, 'families'), where('members', 'array-contains', user.uid)), { includeMetadataChanges: true }, snap => {
-      fams = snap.docs.filter(d => d.id === fid || !d.metadata.hasPendingWrites).map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.created || 0) - (b.created || 0));
+      fams = snap.docs.filter(d => (d.id === fid && !isHelper()) || !d.metadata.hasPendingWrites).map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.created || 0) - (b.created || 0));
       if (snap.metadata.fromCache && !fams.length) return;   // wait for the server before saying there is none
-      let want = fid;
-      if (!want || !fams.some(f => f.id === want)) { try { want = localStorage.getItem('fp-family-' + user.uid); } catch (e) { } }
-      if (!fams.some(f => f.id === want)) want = fams[0]?.id || null;
-      fam = fams.find(f => f.id === want) || null;
-      if (want !== fid) openFamily(want);
-      ui.gate = fid ? '' : 'nofam';
-      const code = (() => { try { return sessionStorage.getItem('fp-join'); } catch (e) { return null; } })();
-      if (code && ui.gate === 'nofam') $('#jCode').value = code;
-      else if (code && fid && !fams.some(f => f.joinCode === code)) offerJoin(code);
-      render();
-    }, err => { fail(err); ui.gate = 'nofam'; render(); });
+      famsReady = true; decide();
+    }, err => { console.error(err); famsReady = true; decide(); });
+    helpsUnsub = onSnapshot(query(collectionGroup(db, 'helpers'), where('uid', '==', user.uid)), { includeMetadataChanges: true }, snap => {
+      helps = snap.docs.filter(d => !d.metadata.hasPendingWrites).map(d => ({ ...d.data(), fid: d.ref.parent.parent.id }));
+      if (snap.metadata.fromCache && !helps.length) return;
+      helpsReady = true; decide();
+    }, err => { console.warn('Helper roles unavailable until the new security rules are published', err.code); helpsReady = true; decide(); });
   });
+}
+
+// Which family and role to show: the one open now, else the last one used on this device.
+const ctxKey = () => fid ? (isHelper() ? 'h:' : 'p:') + fid : null;
+const ctxOk = k => !!k && (k[0] === 'p' ? fams.some(f => f.id === k.slice(2)) : helps.some(h => h.fid === k.slice(2)));
+function decide() {
+  if (!famsReady || !helpsReady || !me) return;
+  const cur = ctxKey(); let want = cur;
+  if (!ctxOk(want)) { try { want = localStorage.getItem('kz-ctx-' + me.uid); } catch (e) { } }
+  if (!ctxOk(want)) { try { want = 'p:' + localStorage.getItem('fp-family-' + me.uid); } catch (e) { } }
+  if (!ctxOk(want)) want = fams[0] ? 'p:' + fams[0].id : helps[0] ? 'h:' + helps[0].fid : null;
+  if (want !== cur) openCtx(want);
+  else if (isHelper() && helperSig !== sigOf(myHelp())) openCtx(want);   // a parent changed what this helper may do
+  fam = isHelper() ? { name: myHelp()?.familyName || 'Family', names: {} } : fams.find(f => f.id === fid) || null;
+  ui.gate = fid ? '' : 'nofam';
+  const code = (() => { try { return sessionStorage.getItem('fp-join'); } catch (e) { return null; } })();
+  if (code && ui.gate === 'nofam') $('#jCode').value = code;
+  else if (code && fid && !fams.some(f => f.joinCode === code) && !helps.some(h => h.code === code)) offerJoin(code);
+  render();
+}
+function openCtx(k) {
+  if (!k) { stopFamily(); fid = null; role = 'parent'; return; }
+  try { localStorage.setItem('kz-ctx-' + uidMine(), k); } catch (e) { }
+  if (k[0] === 'h') openHelper(k.slice(2)); else { role = 'parent'; openFamily(k.slice(2)); }
+  fam = isHelper() ? { name: myHelp()?.familyName || 'Family', names: {} } : fams.find(f => f.id === fid) || null;
+  if (isHelper() && ui.view !== 'home') location.hash = '#home';
+}
+
+// A helper can read only their own children, groups and entries, one document at a time.
+let helperSig = '';
+const sigOf = h => h ? JSON.stringify([h.kids, h.groups]) : '';
+function openHelper(id) {
+  stopFamily(); fid = id; role = 'helper'; ui.kid = null;
+  const h = myHelp(); helperSig = sigOf(h);
+  if (!h) return;
+  liveSince = Date.now() - LIVE_DAYS * DAY;
+  loaded.add('timers');
+  const one = (name, ids) => {
+    const got = new Set();
+    if (!ids.length) loaded.add(name);
+    for (const x of ids) subs.push(onSnapshot(doc(col(name), x), { includeMetadataChanges: true }, d => {
+      if (d.exists()) S[name].set(x, { ...d.data(), id: x }); else S[name].delete(x);
+      if (!d.metadata.fromCache) { got.add(x); if (got.size >= ids.length) loaded.add(name); }
+      queue();
+    }, () => { S[name].delete(x); got.add(x); if (got.size >= ids.length) loaded.add(name); queue(); }));
+  };
+  one('kids', (h.kids || []).slice(0, 30));
+  one('items', (h.groups || []).slice(0, 30));
+  subs.push(onSnapshot(query(col('log'), where('pid', '==', uidMine())), { includeMetadataChanges: true }, snap => {
+    const m = new Map(); snap.docs.forEach(d => { const v = d.data(); if (+v.ts >= liveSince) m.set(d.id, { ...v, id: d.id }); });
+    S.log = m; if (!snap.metadata.fromCache || m.size) loaded.add('log'); queue();
+  }, err => { console.error(err); loaded.add('log'); queue(); }));
 }
 
 function stopFamily() {
@@ -187,7 +247,7 @@ function stopFamily() {
   loaded = new Set(); firstLog = false;
 }
 function openFamily(id) {
-  stopFamily(); fid = id; ui.kid = null;
+  stopFamily(); fid = id; role = 'parent'; ui.kid = null;
   if (!id) return;
   try { localStorage.setItem('fp-family-' + uidMine(), id); } catch (e) { }
   liveSince = Date.now() - LIVE_DAYS * DAY;
@@ -213,6 +273,11 @@ function openFamily(id) {
   listen('items', col('items'));
   listen('timers', col('timers'));
   listen('log', query(col('log'), where('ts', '>=', liveSince), orderBy('ts', 'desc')));
+  // Helpers and email-report settings are extras: if the security rules are older than
+  // this version of the app they are refused, and everything else keeps working.
+  for (const name of ['helpers', 'reports']) subs.push(onSnapshot(col(name), snap => {
+    const m = new Map(); snap.docs.forEach(d => m.set(d.id, { ...d.data(), id: d.id })); S[name] = m; queue();
+  }, err => console.warn(name + ' unavailable until the new security rules are published', err.code)));
 }
 
 /* ---------- loading older history (one-time reads) ---------- */
@@ -303,7 +368,10 @@ function render() {
   $('#famBtn').hidden = !inApp;
   if (inApp) {
     $('#famBtn').textContent = fam?.name || 'Family';
-    $('#famBtn').setAttribute('aria-label', fams.length > 1 ? 'Switch family' : 'Family settings');
+    $('#famBtn').setAttribute('aria-label', fams.length + helps.length > 1 ? 'Switch family' : 'Family settings');
+    // Teachers and helpers see only the board.
+    document.querySelectorAll('#nav a').forEach(a => a.hidden = isHelper() && a.dataset.v !== 'home');
+    if (isHelper() && ui.view !== 'home') { ui.view = 'home'; ui.kid = null; }
   }
   $('#sync').innerHTML = inApp ? (navigator.onLine === false ? 'Offline: changes will sync later' : '<span class="live"></span>Live') : '';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === ui.view));
@@ -316,7 +384,8 @@ function render() {
   if (showKid) renderKid(); else if (ui.view === 'home') renderBoard();
   else ({ history: renderHistory, report: renderReport, setup: renderSetup })[ui.view]();
   if ($('#gsheet').open) drawGroup();
-  if (ready() && me) backfillStars();
+  if (ready() && me && !isHelper()) backfillStars();
+  if (ready() && !isHelper()) maybeWelcome();
   tick();
 }
 
@@ -334,6 +403,8 @@ function nextGoal(k, b) {
 }
 function renderBoard() {
   const K = kids(), el = $('#board');
+  if (isHelper()) return renderHelperBoard(K, el);
+  $('#helperBox').innerHTML = $('#helperTop').innerHTML = '';
   if (!K.length) {
     el.innerHTML = `<div class="empty" style="grid-column:1/-1">${ready() ? `<h2>Let's set up ${esc(fam?.name || 'your family')}</h2>
       <p class="mute">Add each child, then load a starter menu of chores, behaviors, penalties and rewards. You can change every item later.</p>
@@ -343,8 +414,8 @@ function renderBoard() {
   el.innerHTML = K.map(k => {
     const b = bal(k.id), t = todayNet(k.id), id = esc(k.id);
     return `<article class="kid" style="--c:${okColor(k.color)}">
-      <div class="kh" data-open="${id}" role="button" tabindex="0" aria-label="Open ${esc(k.name)}'s page"><span class="av">${initial(k.name)}</span>
-        <div><h3>${esc(k.name)}</h3><p class="mute">Today <b class="up">+${t.up}</b> <b class="dn">−${t.dn}</b></p></div>
+      <div class="kh" data-open="${id}" role="button" tabindex="0" aria-label="Open ${esc(k.name)}'s page">${avHTML(k)}
+        <div><h3>${esc(k.name)}</h3><p class="mute">${kidAge(k) != null ? `Age ${kidAge(k)} · ` : ''}Today <b class="up">+${t.up}</b> <b class="dn">−${t.dn}</b></p></div>
         <div class="bal"><strong class="num">${b}</strong><span>points</span>${moneyTag(b)}</div></div>
       <div class="kb" data-starkid="${id}">${starsHTML(k.id)}${kidTimers(k.id).map(timerHTML).join('')}${nextGoal(k.id, b)}
       ${groupBtns(k.id)}
@@ -359,6 +430,27 @@ function groupBtns(k) {
   const G = groups().filter(g => forKid(g, k) && gActs(g).length);
   if (!G.length) return '';
   return `<div class="grps">${G.map(g => { const n = groupToday(k, g.id); return `<button type="button" data-group="${esc(g.id)}" data-k="${esc(k)}">${esc(g.name)}${n ? ` <b class="${n > 0 ? 'gup' : 'dn'}">${fmtPts(n)}</b>` : ''}</button>`; }).join('')}</div>`;
+}
+
+// The board a teacher or helper sees: only their children and groups, and only their own points.
+function renderHelperBoard(K, el) {
+  const h = myHelp();
+  const intro = `<div class="hbox"><p>You're helping <b>${esc(h?.familyName || 'a family')}</b>${h?.label ? ` as <b>${esc(h.label)}</b>` : ''}. Tap a group on a child's card to give or take away points. Only the children and groups a parent shared with you are shown.</p></div>`;
+  if (!K.length) {
+    el.innerHTML = `<div class="empty" style="grid-column:1/-1">${ready() ? '<h2>Nothing shared with you yet</h2><p class="mute">Ask a parent to choose which children and activity groups you can use.</p>' : '<h2>Loading…</h2>'}</div>`;
+  } else el.innerHTML = K.map(k => {
+    const t = todayNet(k.id), id = esc(k.id);
+    const btns = groupBtns(k.id);
+    return `<article class="kid" style="--c:${okColor(k.color)}">
+      <div class="kh">${avHTML(k)}<div><h3>${esc(k.name)}</h3><p class="mute">${kidAge(k) != null ? `Age ${kidAge(k)} · ` : ''}From you today <b class="up">+${t.up}</b> <b class="dn">−${t.dn}</b></p></div></div>
+      <div class="kb">${btns || '<p class="mute">No activity groups for this child yet.</p>'}</div></article>`;
+  }).join('');
+  const mine = [...S.log.values()].sort((a, b) => b.ts - a.ts).slice(0, 40);
+  $('#helperTop').innerHTML = intro;
+  $('#helperBox').innerHTML = `<h2>Your recent points</h2><div class="list">${mine.map(l => logRow(l, true)).join('') || '<p class="mute">Nothing yet.</p>'}</div>
+    <div class="box" style="margin-top:20px"><h3>Your account</h3><p class="mute small">Signed in as ${esc(me?.displayName || 'helper')} (${esc(me?.email || '')}). Karrotz version ${VERSION}.</p>
+    <div class="ctl"><button type="button" data-helper-leave>Stop helping this family</button><button type="button" id="hRename">Change your name</button><button type="button" data-signout>Sign out</button><button type="button" class="danger" data-delete-me>Delete account</button></div>
+    <p class="mute small">Want your own family board too? <button type="button" class="link" data-new-fam>Start a family</button></p></div>`;
 }
 
 function renderKid() {
@@ -376,7 +468,7 @@ function renderKid() {
   }).join('');
   const recent = allLogs().filter(l => l.kid === k.id).slice(0, 8);
   $('#v-kid').innerHTML = `<div class="ctl" style="margin-top:18px"><button type="button" data-back>← All children</button></div>
-   <div class="hero" style="--c:${okColor(k.color)}"><span class="av">${initial(k.name)}</span><h2>${esc(k.name)}</h2><div class="bal"><strong class="num">${b}</strong><span>points</span>${moneyTag(b)}</div></div>
+   <div class="hero" style="--c:${okColor(k.color)}">${avHTML(k)}<h2>${esc(k.name)}${kidAge(k) != null ? ` <small class="mute" style="font-size:16px">age ${kidAge(k)}</small>` : ''}</h2><div class="bal"><strong class="num">${b}</strong><span>points</span>${moneyTag(b)}</div></div>
    <div data-starkid="${esc(k.id)}" style="margin-top:12px">${starsHTML(k.id, true)}</div>
    <div class="list" style="margin-top:12px">${kidTimers(k.id).map(timerHTML).join('')}</div>
    ${groupBtns(k.id) ? `<h2>Activity groups</h2>${groupBtns(k.id)}` : ''}
@@ -448,6 +540,11 @@ function renderSetup() {
     return g + `<div class="row"><div class="grow"><b>${esc(i.name)}</b><small>${who}${+i.mins ? ' · ' + (+i.mins) + ' min' : ''}${+i.limit ? ' · up to ' + (+i.limit) + '× a day' : ''}</small></div><span class="pts ${ui.tab === 'earn' ? 'up' : ui.tab === 'reward' ? '' : 'dn'}">${ui.tab === 'earn' ? '+' : ui.tab === 'reward' ? '' : (+i.pts ? '−' : '')}${clampN(i.pts, 1e5)}</span><button type="button" data-edit-item="${esc(i.id)}">Edit</button></div>`;
   }).join('') || '<p class="mute">Nothing here yet.</p>';
   $('#starter').hidden = !!menuSize(); $('#starter').disabled = !ready();
+  const gName = id => S.items.get(id)?.name, kName = id => S.kids.get(id)?.name;
+  $('#sHelpers').innerHTML = [...S.helpers.values()].sort((a, b) => (a.added || 0) - (b.added || 0)).map(h => {
+    const ks = (h.kids || []).map(kName).filter(Boolean), gs2 = (h.groups || []).map(gName).filter(Boolean);
+    return `<div class="row"><div class="grow"><b>${esc(h.name || 'Helper')}</b><small>${esc(h.label || '')}${h.label ? ' · ' : ''}${ks.length ? esc(ks.join(', ')) : 'no children'} · ${gs2.length ? esc(gs2.join(', ')) : 'no groups'}</small></div><button type="button" data-edit-helper="${esc(h.id)}">Edit</button></div>`;
+  }).join('') || '<p class="mute small">No teachers or helpers yet.</p>';
   const G = groups();
   $('#sGroups').innerHTML = G.map((g, i) => {
     const A = gActs(g), pos = A.filter(a => a.pts > 0).length, neg = A.length - pos;
@@ -574,12 +671,12 @@ function drawGroup() {
    <div class="db">
    ${G.length > 1 ? `<div class="seg">${G.map(x => `<button type="button" data-gtab="${esc(x.id)}" aria-pressed="${x.id === g.id}">${esc(x.name)}</button>`).join('')}</div>` : ''}
    <p class="mute small">Choose one or more children, then tap what happened. Green adds points, red takes them away.</p>
-   <div class="chips">${K.filter(k => forKid(g, k.id)).map(k => { const n = groupToday(k.id, g.id); return `<button type="button" class="chip" style="--c:${okColor(k.color)}" data-gchip="${esc(k.id)}" aria-pressed="${gs.kids.has(k.id)}">${esc(k.name)} · ${bal(k.id)}${n ? ` (${fmtPts(n)} today)` : ''}</button>`; }).join('')}</div>
+   <div class="chips">${K.filter(k => forKid(g, k.id)).map(k => { const n = groupToday(k.id, g.id); return `<button type="button" class="chip" style="--c:${okColor(k.color)}" data-gchip="${esc(k.id)}" aria-pressed="${gs.kids.has(k.id)}">${esc(k.name)}${isHelper() ? '' : ' · ' + bal(k.id)}${n ? ` (${fmtPts(n)} today)` : ''}</button>`; }).join('')}</div>
    ${last ? `<div class="glast"><span>${esc(last.text)}</span><button type="button" data-gundo>Undo</button></div>` : ''}
    ${pos.length ? `<p class="grp gup">Positive</p><div class="gacts">${pos.map(btn).join('')}</div>` : ''}
    ${neg.length ? `<p class="grp dn">Negative</p><div class="gacts">${neg.map(btn).join('')}</div>` : ''}
    ${sel.length ? '' : '<p class="mute">Pick a child first.</p>'}
-   </div><div class="df"><button type="button" data-gedit="${esc(g.id)}">Edit this group</button><button type="button" class="primary" data-gclose>Done</button></div>`;
+   </div><div class="df">${isHelper() ? '' : `<button type="button" data-gedit="${esc(g.id)}">Edit this group</button>`}<button type="button" class="primary" data-gclose>Done</button></div>`;
 }
 $('#gsheet').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -685,26 +782,50 @@ function valPreview() {
   $('#vPrev').textContent = txt;
 }
 
+const myTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { return 'UTC'; } };
+const avPicker = (cur, nm = 'ava') => `<div class="avs"><label><input type="radio" name="${nm}" value="" ${cur ? '' : 'checked'}><span class="avo ini" title="First letter">Aa</span></label>${AVATARS.map(a => `<label><input type="radio" name="${nm}" value="${a}" ${a === cur ? 'checked' : ''} aria-label="Avatar ${a}"><span class="avo">${a}</span></label>`).join('')}</div>`;
+function saveReports(kidId, email, freq) {
+  const ref = doc(col('reports'), kidId);
+  const p = email && freq.length ? setDoc(ref, { email, freq, tz: myTz(), by: uidMine() }, { merge: true }) : (S.reports.has(kidId) ? deleteDoc(ref) : Promise.resolve());
+  p.catch(e => { console.error(e); toast(e?.code?.includes('permission') ? 'Email reports need the new Firebase security rules. See the README.' : 'The email settings could not be saved.'); });
+}
 function editKid(id) {
   const k = id ? S.kids.get(id) : null, c = okColor(k?.color || COLORS[kids().length % COLORS.length]), d = $('#edit');
+  const rep = k ? S.reports.get(k.id) : null, freq = Array.isArray(rep?.freq) ? rep.freq : [];
+  const age = kidAge(k);
   d.innerHTML = `<form id="ef"><div class="dh"><h2>${k ? 'Edit ' + esc(k.name) : 'Add a child'}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
-  <div class="db"><label>Name<input id="eName" required maxlength="30" value="${esc(k?.name || '')}" autocomplete="off"></label>
-  <div><p style="font-weight:700;font-size:14px;margin-bottom:6px">Color</p><div class="sw">${COLORS.map(x => `<label><input type="radio" name="col" value="${x}" ${x === c ? 'checked' : ''} aria-label="Color ${x}"><span style="--c:${x}"></span></label>`).join('')}</div></div>
+  <div class="db"><div class="f2"><label>Name<input id="eName" required maxlength="30" value="${esc(k?.name || '')}" autocomplete="off"></label>
+  <label>Age (optional)<input id="eAge" type="number" inputmode="numeric" min="0" max="25" value="${age ?? ''}"></label></div>
+  <div><p class="lbl">Avatar</p>${avPicker(okAvatar(k?.avatar))}</div>
+  <div><p class="lbl">Color</p><div class="sw">${COLORS.map(x => `<label><input type="radio" name="col" value="${x}" ${x === c ? 'checked' : ''} aria-label="Color ${x}"><span style="--c:${x}"></span></label>`).join('')}</div></div>
   <label>${k ? 'Points balance (changing it adds a correction to History)' : 'Starting points'}<input id="eBal" type="number" inputmode="numeric" value="${k ? bal(k.id) : 0}" min="-100000" max="100000"></label>
+  <fieldset class="rep"><legend>Email reports (optional)</legend>
+    <p class="mute small">Send ${k ? esc(k.name) : 'your child'} a summary of their points, stars and activities by email. Reports go out in the evening, your time.</p>
+    <label>Child's email<input id="eMail" type="email" maxlength="120" autocomplete="off" value="${esc(rep?.email || '')}" placeholder="name@example.com"></label>
+    <div class="checks">${FREQS.map(([v, l]) => `<label><input type="checkbox" name="freq" value="${v}" ${freq.includes(v) ? 'checked' : ''}>${l}</label>`).join('')}</div>
+    <p class="err" id="eErr"></p></fieldset>
   </div><div class="df">${k ? '<button type="button" class="danger" data-delkid>Remove child</button>' : ''}<button type="submit" class="primary">Save</button></div></form>`;
-  d.showModal();
+  d.showModal(); d.scrollTop = 0;
   d.querySelector('[data-close]').onclick = () => d.close();
   d.querySelector('#ef').onsubmit = e => {
     e.preventDefault();
     const name = $('#eName').value.trim().slice(0, 30); if (!name) return;
+    const email = $('#eMail').value.trim().slice(0, 120), fq = [...d.querySelectorAll('input[name=freq]:checked')].map(x => x.value);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { $('#eErr').textContent = 'That email address does not look right.'; return; }
+    if (fq.length && !email) { $('#eErr').textContent = 'Add an email address, or untick the reports.'; return; }
+    if (email && !fq.length) { $('#eErr').textContent = 'Tick how often to send reports.'; return; }
     const want = Math.max(-1e5, Math.min(1e5, Math.round(+$('#eBal').value || 0)));
     const color = okColor(d.querySelector('input[name=col]:checked')?.value);
+    const avatar = okAvatar(d.querySelector('input[name=ava]:checked')?.value);
+    const ageV = $('#eAge').value.trim(), newAge = ageV === '' ? null : clampN(ageV, 25);
+    const ageF = newAge === age ? {} : { age: newAge, ageAt: Date.now() };
     const b = writeBatch(db), ref = k ? doc(col('kids'), k.id) : doc(col('kids'));
     const diff = want - (k ? bal(k.id) : 0);
-    if (k) b.update(ref, { name, color, ...(diff ? { bal: increment(diff) } : {}) });
-    else b.set(ref, { name, color, order: kids().length, bal: want, earned: 0, starsV: 1, created: Date.now() });
+    if (k) b.update(ref, { name, color, avatar, ...ageF, ...(diff ? { bal: increment(diff) } : {}) });
+    else b.set(ref, { name, color, avatar, ...ageF, order: kids().length, bal: want, earned: 0, starsV: 1, created: Date.now() });
     if (diff) b.set(doc(col('log')), { kid: ref.id, type: 'adjust', item: '', name: k ? 'Balance corrected' : 'Starting points', cat: 'Other', pts: diff, mins: 0, note: '', ts: Date.now(), pid: uidMine() });
     commit(b); d.close();
+    if (email || rep) saveReports(ref.id, email, fq);
   };
   const del = d.querySelector('[data-delkid]');
   if (del) del.onclick = async () => {
@@ -713,6 +834,7 @@ function editKid(id) {
     const b = writeBatch(db); b.delete(doc(col('kids'), k.id));
     for (const t of S.timers.values()) if (t.kid === k.id) b.delete(doc(col('timers'), t.id));
     commit(b);
+    if (S.reports.has(k.id)) deleteDoc(doc(col('reports'), k.id)).catch(() => { });
   };
 }
 
@@ -757,12 +879,87 @@ async function loadStarter() {
   toast('Starter menu added. Change anything in Setup.');
 }
 
+/* ---------- welcome guide for a new family ---------- */
+// Shown once after a parent creates a family: children (name, age, avatar), then activity groups.
+// Every step can be skipped.
+let wiz = null;
+function maybeWelcome() {
+  if (wiz || !fid || $('#wiz').open) return;
+  let on = false; try { on = localStorage.getItem('kz-welcome-' + fid) === '1'; } catch (e) { }
+  if (!on) return;
+  if (kids().length || groups().length) { endWelcome(); return; }
+  wiz = { step: 1, rows: [{ name: '', age: '', avatar: AVATARS[0] }, { name: '', age: '', avatar: AVATARS[1] }] };
+  drawWiz(); $('#wiz').showModal();
+}
+function endWelcome() { try { localStorage.removeItem('kz-welcome-' + fid); } catch (e) { } const d = $('#wiz'); if (d.open) d.close(); wiz = null; }
+function readWizRows() {
+  $('#wiz').querySelectorAll('.wrow').forEach((r, i) => { const w = wiz.rows[i]; if (!w) return; w.name = r.querySelector('[data-wn]').value; w.age = r.querySelector('[data-wa]').value; });
+}
+function drawWiz() {
+  const d = $('#wiz'), st = wiz.step;
+  const dots = `<div class="wdots">${[1, 2, 3].map(n => `<i class="${n === st ? 'on' : n < st ? 'done' : ''}"></i>`).join('')}</div>`;
+  if (st === 1) d.innerHTML = `<div class="dh"><h2>Welcome to Karrotz!</h2><button type="button" class="x" data-wskip-all aria-label="Close">×</button></div>
+    <div class="db">${dots}<h3>Who are your children?</h3><p class="mute">Add each child's name, and if you like their age and an avatar. You can change these later in Setup.</p>
+    <div class="list">${wiz.rows.map((w, i) => `<div class="wrow">
+      <button type="button" class="avbtn" data-wav="${i}" aria-label="Choose avatar">${w.avatar || '＋'}</button>
+      <input data-wn maxlength="30" placeholder="Child's name" value="${esc(w.name)}" aria-label="Child's name">
+      <input data-wa type="number" inputmode="numeric" min="0" max="25" placeholder="Age" value="${esc(w.age)}" aria-label="Age">
+      ${wiz.rows.length > 1 ? `<button type="button" class="x" data-wrm="${i}" aria-label="Remove">×</button>` : ''}
+      ${wiz.pick === i ? `<div class="wpick">${AVATARS.map(a => `<button type="button" class="avo" data-wset="${a}" aria-pressed="${a === w.avatar}">${a}</button>`).join('')}</div>` : ''}</div>`).join('')}</div>
+    <div class="ctl"><button type="button" data-wadd>+ Add another child</button></div><p class="err" id="wErr"></p></div>
+    <div class="df"><button type="button" data-wskip>Skip</button><button type="button" class="primary" data-wnext>Next</button></div>`;
+  else if (st === 2) {
+    const have = new Set(groups().map(g => String(g.name).toLowerCase()));
+    d.innerHTML = `<div class="dh"><h2>Choose activity groups</h2><button type="button" class="x" data-wskip-all aria-label="Close">×</button></div>
+    <div class="db">${dots}<p class="mute">Groups are sets of activities you score through the day. <span class="gup">Green ones add points</span>, <span class="dn">red ones take points away</span>. Tick the ones that fit your family; you can edit everything later.</p>
+    <label class="libh wstart"><input type="checkbox" id="wStarter" checked><span class="grow"><b>Also add the starter points menu</b><small>Everyday chores, deductions, timed penalties and rewards to spend points on</small></span></label>
+    <div class="list">${LIBRARY.map(([name, about, acts], i) => `<div class="lib"><label class="libh"><input type="checkbox" name="wg" value="${i}" ${have.has(name.toLowerCase()) ? 'checked disabled' : i < 2 ? 'checked' : ''}><span class="grow"><b>${esc(name)}</b><small>${esc(about)}</small></span></label>
+      <div class="libacts">${acts.map(([an, p]) => `<span class="${p > 0 ? 'lp' : 'ln'}">${esc(an)} ${fmtPts(p)}</span>`).join('')}</div></div>`).join('')}</div></div>
+    <div class="df"><button type="button" data-wskip>Skip</button><button type="button" class="primary" data-wnext>Add and continue</button></div>`;
+  } else d.innerHTML = `<div class="dh"><h2>You're all set</h2><button type="button" class="x" data-wskip-all aria-label="Close">×</button></div>
+    <div class="db">${dots}<div class="wdone"><div class="sg">${STAR}<b>★</b></div>
+    <ul><li>Tap a <b>group</b> on a child's card, such as Online classes, to give or take away points as things happen.</li>
+    <li>Every <b>100 points</b> a child earns becomes a <b>golden star</b>.</li>
+    <li>In <b>Setup</b> you can invite the other parent, invite <b>teachers and helpers</b> with limited access, set a <b>money value</b> for points, and turn on <b>email reports</b> for each child.</li></ul></div></div>
+    <div class="df"><button type="button" class="primary" data-wdone>Go to my board</button></div>`;
+  d.scrollTop = 0;
+}
+$('#wiz').addEventListener('cancel', e => { e.preventDefault(); });
+$('#wiz').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || !wiz) return;
+  const D = b.dataset;
+  if (wiz.step === 1) readWizRows();
+  if (D.wskipAll !== undefined || D.wdone !== undefined) { endWelcome(); return; }
+  if (D.wav !== undefined) { wiz.pick = wiz.pick === +D.wav ? null : +D.wav; drawWiz(); return; }
+  if (D.wset) { wiz.rows[wiz.pick].avatar = D.wset; wiz.pick = null; drawWiz(); return; }
+  if (D.wadd !== undefined) { if (wiz.rows.length < 10) wiz.rows.push({ name: '', age: '', avatar: AVATARS[wiz.rows.length % AVATARS.length] }); drawWiz(); wiz && $('#wiz').querySelector('.wrow:last-child [data-wn]')?.focus(); return; }
+  if (D.wrm !== undefined) { wiz.rows.splice(+D.wrm, 1); wiz.pick = null; drawWiz(); return; }
+  if (D.wskip !== undefined) { wiz.step++; wiz.pick = null; drawWiz(); return; }
+  if (D.wnext !== undefined) {
+    if (wiz.step === 1) {
+      const rows = wiz.rows.filter(w => w.name.trim());
+      if (rows.length) {
+        const b2 = writeBatch(db), n0 = kids().length;
+        rows.forEach((w, i) => b2.set(doc(col('kids')), { name: w.name.trim().slice(0, 30), color: COLORS[(n0 + i) % COLORS.length], avatar: okAvatar(w.avatar), ...(w.age !== '' ? { age: clampN(w.age, 25), ageAt: Date.now() } : {}), order: n0 + i, bal: 0, earned: 0, starsV: 1, created: Date.now() }));
+        commit(b2);
+      }
+    } else if (wiz.step === 2) {
+      const pick = [...$('#wiz').querySelectorAll('input[name=wg]:checked:not(:disabled)')].map(x => LIBRARY[+x.value]);
+      const b2 = writeBatch(db); let n = groups().length, any = false;
+      for (const [name, , acts] of pick) { b2.set(doc(col('items')), { type: 'group', name, order: n++, kids: [], acts: acts.map(([an, pts]) => ({ id: actId(), name: an, pts })) }); any = true; }
+      if ($('#wStarter').checked && !menuSize()) for (const [type, name, cat, pts, mins, lim] of STARTER) { b2.set(doc(col('items')), { type, name, cat, pts, mins: mins || 0, limit: lim || 0, kids: [] }); any = true; }
+      if (any) commit(b2);
+    }
+    wiz.step++; wiz.pick = null; drawWiz();
+  }
+});
+
 /* ---------- families & invites ---------- */
 const myName = () => (me?.displayName || me?.email?.split('@')[0] || 'Parent').slice(0, 40);
 async function createFamily(name) {
   const ref = doc(collection(db, 'families'));
   await setDoc(ref, { name: name.slice(0, 60), owner: uidMine(), members: [uidMine()], names: { [uidMine()]: myName() }, created: Date.now() });
-  try { localStorage.setItem('fp-family-' + uidMine(), ref.id); } catch (e) { }
+  try { localStorage.setItem('fp-family-' + uidMine(), ref.id); localStorage.setItem('kz-ctx-' + uidMine(), 'p:' + ref.id); localStorage.setItem('kz-welcome-' + ref.id, '1'); } catch (e) { }
   fid = null;   // let the family listener open it
 }
 async function joinFamily(raw) {
@@ -771,10 +968,19 @@ async function joinFamily(raw) {
   const inv = await getDoc(doc(db, 'invites', code));
   if (!inv.exists() || inv.data().expires.toMillis() < Date.now()) throw new Error('That code does not work. It may have been used already or expired. Ask for a new one.');
   const { fid: target } = inv.data();
+  if (inv.data().role === 'helper') {
+    const v = inv.data();
+    if (helps.some(h => h.fid === target)) throw new Error('You already help this family. Ask the parent to change what you can do instead.');
+    await setDoc(doc(db, 'families', target, 'helpers', uidMine()), { uid: uidMine(), name: myName(), label: v.label, kids: v.kids, groups: v.groups, familyName: v.familyName, code, added: Date.now() });
+    deleteDoc(doc(db, 'invites', code)).catch(() => { });
+    try { sessionStorage.removeItem('fp-join'); localStorage.setItem('kz-ctx-' + uidMine(), 'h:' + target); } catch (e) { }
+    fid = null;
+    return v.familyName + ' as ' + v.label;
+  }
   if (fams.some(f => f.id === target)) throw new Error('You are already in that family.');
   await updateDoc(doc(db, 'families', target), { members: arrayUnion(uidMine()), ['names.' + uidMine()]: myName(), joinCode: code });
   deleteDoc(doc(db, 'invites', code)).catch(() => { });
-  try { sessionStorage.removeItem('fp-join'); localStorage.setItem('fp-family-' + uidMine(), target); } catch (e) { }
+  try { sessionStorage.removeItem('fp-join'); localStorage.setItem('fp-family-' + uidMine(), target); localStorage.setItem('kz-ctx-' + uidMine(), 'p:' + target); } catch (e) { }
   fid = null;
   return inv.data().familyName;
 }
@@ -783,16 +989,62 @@ async function offerJoin(code) {
   if (!await ask(`Join the family with invite code ${code}?`, 'Join')) return;
   try { const n = await joinFamily(code); toast(`You joined ${n}.`); } catch (e) { toast(e.message || 'Could not join.'); }
 }
-async function makeInvite() {
+async function makeInvite(extra) {
   let code = '';
   const r = new Uint32Array(8); crypto.getRandomValues(r);
   for (const x of r) code += CODE_CHARS[x % CODE_CHARS.length];
-  await setDoc(doc(db, 'invites', code), { fid, familyName: fam?.name || 'Family', by: uidMine(), expires: Timestamp.fromMillis(Date.now() + 7 * DAY), created: Date.now() });
+  await setDoc(doc(db, 'invites', code), { fid, familyName: fam?.name || 'Family', by: uidMine(), expires: Timestamp.fromMillis(Date.now() + 7 * DAY), created: Date.now(), ...(extra || {}) });
   return code;
 }
+function showInvite(code, helper) {
+  const link = location.origin + location.pathname + '?join=' + code;
+  const d = $('#ask');
+  d.innerHTML = `<div class="dh"><h2>${helper ? 'Invite ' + esc(helper) : 'Invite a parent'}</h2><button type="button" class="x" data-c aria-label="Close">×</button></div>
+    <div class="db"><p>${helper ? 'Send this code or link to them. They create a free Karrotz account, then enter the code. They will see only the children and activity groups you chose.' : 'Send this code or link to the other parent. They create an account, then enter the code.'} It works once and expires in 7 days.</p>
+    <p class="code">${esc(code)}</p><p class="small mute" style="overflow-wrap:anywhere">${esc(link)}</p></div>
+    <div class="df"><button type="button" data-copy>Copy link</button>${navigator.share ? '<button type="button" class="primary" data-share>Share…</button>' : ''}</div>`;
+  d.onclick = async e => {
+    if (e.target.closest('[data-c]')) d.close();
+    else if (e.target.closest('[data-copy]')) { try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch (err) { toast('Copying was blocked. Write down the code instead.'); } }
+    else if (e.target.closest('[data-share]')) { try { await navigator.share({ title: 'Join us on Karrotz', text: helper ? `You're invited to give points to children in ${fam?.name || 'our family'} on Karrotz. Code: ${code}` : `Join ${fam?.name || 'our family'} on Karrotz with code ${code}`, url: link }); } catch (err) { } }
+  };
+  d.oncancel = null; d.showModal();
+}
+// Invite a teacher or helper (h = null), or change what an existing helper may do.
+function helperForm(h) {
+  const K = kids(), G = groups(), d = $('#edit');
+  if (!K.length || !G.length) { toast(!K.length ? 'Add a child first.' : 'Add an activity group first. Helpers give points using groups.'); return; }
+  const kidsOn = new Set(h?.kids || []), grpOn = new Set(h?.groups || []);
+  d.innerHTML = `<form id="ef"><div class="dh"><h2>${h ? 'Edit ' + esc(h.name || 'helper') : 'Invite a teacher or helper'}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+  <div class="db"><p class="mute small">Teachers, tutors, grandparents or coaches can give and take away points using the activity groups you choose, for the children you choose. They can't see anything else: no balances, rewards, history, other groups or other children.</p>
+  <label>Who is this?<input id="hLabel" required maxlength="60" value="${esc(h?.label || '')}" placeholder="Ms. Khan, math teacher" autocomplete="off"></label>
+  <div><p class="lbl">Children they can give points to</p><div class="checks">${K.map(k => `<label><input type="checkbox" name="hk" value="${esc(k.id)}" ${kidsOn.has(k.id) ? 'checked' : ''}>${esc(k.name)}</label>`).join('')}</div></div>
+  <div><p class="lbl">Activity groups they can use</p><div class="checks">${G.map(g => `<label><input type="checkbox" name="hg" value="${esc(g.id)}" ${grpOn.has(g.id) ? 'checked' : ''}>${esc(g.name)}</label>`).join('')}</div></div>
+  <p class="err" id="hErr"></p></div>
+  <div class="df">${h ? '<button type="button" class="danger" data-rmhelper>Remove</button>' : ''}<button type="submit" class="primary">${h ? 'Save' : 'Create invite'}</button></div></form>`;
+  d.showModal(); d.scrollTop = 0;
+  d.querySelector('[data-close]').onclick = () => d.close();
+  d.querySelector('#ef').onsubmit = async e => {
+    e.preventDefault();
+    const label = $('#hLabel').value.trim().slice(0, 60);
+    const ks = [...d.querySelectorAll('input[name=hk]:checked')].map(x => x.value), gs2 = [...d.querySelectorAll('input[name=hg]:checked')].map(x => x.value);
+    if (!label) return;
+    if (!ks.length || !gs2.length) { $('#hErr').textContent = 'Tick at least one child and one activity group.'; return; }
+    d.close();
+    if (h) { updateDoc(doc(col('helpers'), h.id), { label, kids: ks, groups: gs2, familyName: fam?.name || 'Family' }).catch(fail); toast('Saved. Their screen updates right away.'); return; }
+    try { const code = await makeInvite({ role: 'helper', label, kids: ks, groups: gs2 }); showInvite(code, label); }
+    catch (err) { console.error(err); toast(err?.code?.includes('permission') ? 'Helper invites need the new Firebase security rules. See the README.' : 'Could not create the invite.'); }
+  };
+  const rm = d.querySelector('[data-rmhelper]');
+  if (rm) rm.onclick = async () => { d.close(); if (await ask(`Remove ${h.name || 'this helper'}? They lose access right away. Points they gave stay.`, 'Remove', 1)) deleteDoc(doc(col('helpers'), h.id)).catch(fail); };
+}
+async function stopHelping(fidToLeave) {
+  await deleteDoc(doc(db, 'families', fidToLeave, 'helpers', uidMine()));
+}
+
 async function wipeFamily(id) {
-  for (const c of ['log', 'timers', 'items', 'kids']) {
-    const snap = await getDocs(collection(db, 'families', id, c));
+  for (const c of ['log', 'timers', 'items', 'kids', 'helpers', 'reports']) {
+    let snap; try { snap = await getDocs(collection(db, 'families', id, c)); } catch (e) { if (c === 'helpers' || c === 'reports') continue; throw e; }
     for (let i = 0; i < snap.docs.length; i += 400) {
       const b = writeBatch(db); snap.docs.slice(i, i + 400).forEach(d => b.delete(d.ref)); await b.commit();
     }
@@ -853,8 +1105,8 @@ $('#joinFam').onsubmit = async e => {
 
 /* ---------- global events ---------- */
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-sheet],[data-open],[data-back],[data-do],[data-tadd],[data-tend],[data-dellog],[data-edit-kid],[data-edit-item],[data-edit-group],[data-group],[data-gmove],[data-starter],[data-more],[data-rmparent],[data-signout],[data-fam]');
-  if (!b || (b.closest('dialog') && b.dataset.fam === undefined)) return;
+  const b = e.target.closest('[data-sheet],[data-open],[data-back],[data-do],[data-tadd],[data-tend],[data-dellog],[data-edit-kid],[data-edit-item],[data-edit-group],[data-group],[data-gmove],[data-starter],[data-more],[data-rmparent],[data-signout],[data-ctx],[data-edit-helper],[data-helper-leave],[data-delete-me],[data-new-fam]');
+  if (!b || (b.closest('dialog') && b.dataset.ctx === undefined)) return;
   const D = b.dataset;
   if (D.sheet) openSheet(D.sheet, D.k);
   else if (D.open) { ui.kid = D.open; render(); scrollTo(0, 0); }
@@ -876,15 +1128,20 @@ document.addEventListener('click', async e => {
   }
   else if (D.rmparent) { if (await ask(`Remove ${fam.names?.[D.rmparent] || 'this parent'} from ${fam.name}? They will lose access right away.`, 'Remove', 1)) updateDoc(doc(db, 'families', fid), { members: arrayRemove(D.rmparent) }).catch(fail); }
   else if (D.signout !== undefined) { if (await ask('Sign out on this device?', 'Sign out')) signOut(auth); }
-  else if (D.fam) { $('#ask').close(); openFamily(D.fam); fam = fams.find(f => f.id === D.fam); render(); }
+  else if (D.ctx) { $('#ask').close(); openCtx(D.ctx); render(); }
+  else if (D.editHelper) { const h = S.helpers.get(D.editHelper); if (h) helperForm(h); }
+  else if (D.helperLeave !== undefined) { if (await ask(`Stop helping ${fam?.name || 'this family'}? You will need a new invite to come back.`, 'Stop helping', 1)) { const id = fid; stopFamily(); fid = null; try { await stopHelping(id); } catch (err) { fail(err); } } }
+  else if (D.deleteMe !== undefined) deleteAccount();
+  else if (D.newFam !== undefined) $('#newFamBtn').click();
 });
 document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.kh[data-open]')) { e.preventDefault(); e.target.click(); } });
 
 $('#famBtn').onclick = () => {
-  if (fams.length < 2) { location.hash = '#setup'; return; }
-  const d = $('#ask');
+  if (fams.length + helps.length < 2) { location.hash = isHelper() ? '#home' : '#setup'; return; }
+  const cur = ctxKey(), d = $('#ask');
+  const opt = (k, name, sub) => `<button type="button" class="it" data-ctx="${esc(k)}" ${k === cur ? 'aria-current="true"' : ''}><span class="grow">${esc(name)}<small>${esc(sub)}${k === cur ? ' · open now' : ''}</small></span></button>`;
   d.innerHTML = `<div class="dh"><h2>Switch family</h2><button type="button" class="x" aria-label="Close" onclick="this.closest('dialog').close()">×</button></div>
-    <div class="db list">${fams.map(f => `<button type="button" class="it" data-fam="${esc(f.id)}" ${f.id === fid ? 'aria-current="true"' : ''}><span class="grow">${esc(f.name)}${f.id === fid ? '<small>Open now</small>' : ''}</span></button>`).join('')}</div>`;
+    <div class="db list">${fams.map(f => opt('p:' + f.id, f.name, 'Parent')).join('')}${helps.map(h => opt('h:' + h.fid, h.familyName || 'Family', 'Helper' + (h.label ? ' · ' + h.label : ''))).join('')}</div>`;
   d.onclick = null; d.oncancel = null; d.showModal();
 };
 $('#hKid').onchange = $('#hType').onchange = () => { ui.hMore = 200; render(); };
@@ -922,19 +1179,9 @@ $('#valForm').onsubmit = e => {
 };
 $('#invite').onclick = async () => {
   let code; try { code = await makeInvite(); } catch (err) { fail(err); return; }
-  const link = location.origin + location.pathname + '?join=' + code;
-  const d = $('#ask');
-  d.innerHTML = `<div class="dh"><h2>Invite a parent</h2><button type="button" class="x" data-c aria-label="Close">×</button></div>
-    <div class="db"><p>Send this code or link to the other parent. They create an account, then enter the code. It works once and expires in 7 days.</p>
-    <p class="code">${esc(code)}</p><p class="small mute" style="overflow-wrap:anywhere">${esc(link)}</p></div>
-    <div class="df"><button type="button" data-copy>Copy link</button>${navigator.share ? '<button type="button" class="primary" data-share>Share…</button>' : ''}</div>`;
-  d.onclick = async e => {
-    if (e.target.closest('[data-c]')) d.close();
-    else if (e.target.closest('[data-copy]')) { try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch (err) { toast('Copying was blocked. Write down the code instead.'); } }
-    else if (e.target.closest('[data-share]')) { try { await navigator.share({ title: 'Join our family on Karrotz', text: `Join ${fam?.name || 'our family'} on Karrotz with code ${code}`, url: link }); } catch (err) { } }
-  };
-  d.oncancel = null; d.showModal();
+  showInvite(code, '');
 };
+$('#inviteHelper').onclick = () => helperForm(null);
 $('#renameFam').onclick = async () => { const r = await form('Rename family', [{ id: 'n', label: 'Family name', value: fam?.name }]); if (r?.n) updateDoc(doc(db, 'families', fid), { name: r.n.slice(0, 60) }).catch(fail); };
 $('#newFamBtn').onclick = async () => { const r = await form('Start another family', [{ id: 'n', label: 'Family name' }], 'Create', 'For example, a second household. Each family has its own children, menu and parents.'); if (r?.n) createFamily(r.n).catch(fail); };
 $('#joinFamBtn').onclick = async () => { const r = await form('Join another family', [{ id: 'c', label: 'Invite code', max: 8 }], 'Join'); if (r?.c) { try { toast(`You joined ${await joinFamily(r.c)}.`); } catch (err) { toast(err.code ? 'That code does not work.' : err.message); } } };
@@ -947,21 +1194,28 @@ $('#deleteFam').onclick = async () => {
   if (!await ask(`Delete ${fam.name} for everyone? All children, points and history are erased for good.`, 'Delete for everyone', 1)) return;
   try { const id = fid; stopFamily(); fid = null; await wipeFamily(id); toast('Family deleted.'); } catch (err) { fail(err); }
 };
+document.addEventListener('click', async e => {
+  if (!e.target.closest('#hRename')) return;
+  const r = await form('Change your name', [{ id: 'n', label: 'Your name', value: me.displayName || '', max: 40 }]); if (!r?.n) return;
+  try { await updateProfile(me, { displayName: r.n }); for (const h of helps) await updateDoc(doc(db, 'families', h.fid, 'helpers', uidMine()), { name: r.n }); toast('Name updated.'); queue(); } catch (err) { fail(err); }
+});
 $('#renameMe').onclick = async () => {
   const r = await form('Change your name', [{ id: 'n', label: 'Your name', value: me.displayName || '', max: 40 }]); if (!r?.n) return;
   try { await updateProfile(me, { displayName: r.n }); for (const f of fams) await updateDoc(doc(db, 'families', f.id), { ['names.' + uidMine()]: r.n }); toast('Name updated.'); queue(); } catch (err) { fail(err); }
 };
-$('#deleteMe').onclick = async () => {
+async function deleteAccount() {
   if (!await ask('Delete your account? You leave every family. Families where you are the only parent are erased for good.', 'Continue', 1)) return;
   const r = await form('Confirm with your password', [{ id: 'p', label: 'Password', type: 'password', auto: 'current-password', max: 200 }], 'Delete my account');
   if (!r?.p) return;
   try {
     await reauthenticateWithCredential(me, EmailAuthProvider.credential(me.email, r.p));
-    const list = [...fams]; stopFamily(); fid = null;
+    const list = [...fams], hl = [...helps]; stopFamily(); fid = null;
     for (const f of list) await leaveFamily(f);
+    for (const h of hl) await stopHelping(h.fid).catch(() => { });
     await deleteUser(me); toast('Your account was deleted.');
   } catch (err) { toast(authMsg(err)); }
-};
+}
+$('#deleteMe').onclick = deleteAccount;
 
 let tt;
 function toast(msg, undoFn) {

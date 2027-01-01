@@ -1,9 +1,13 @@
 rules_version = '2';
 
-// Family Points security rules.
+// Karrotz security rules.
 // Every family is a document in /families. Only the parents listed in its
 // `members` array can read or change it or anything stored under it.
 // Children have no accounts and no access.
+// Teachers and other helpers a parent invites get a document in
+// families/{fid}/helpers/{their uid} listing the children and activity groups
+// they may use. They can read only those children and groups, add points from
+// those groups, and see and undo only the entries they made themselves.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -19,6 +23,48 @@ service cloud.firestore {
     }
     function shortText(v, max) {
       return v is string && v.size() > 0 && v.size() <= max;
+    }
+    function invite(code) {
+      return get(/databases/$(database)/documents/invites/$(code)).data;
+    }
+    function helperPath(fid) {
+      return /databases/$(database)/documents/families/$(fid)/helpers/$(request.auth.uid);
+    }
+    function isHelper(fid) {
+      return signedIn() && exists(helperPath(fid));
+    }
+    function helper(fid) {
+      return get(helperPath(fid)).data;
+    }
+    function within(v, max) {
+      return v is int && v >= -max && v <= max;
+    }
+
+    // What a helper may read: their children, their groups and their own entries.
+    function helperRead(fid, col, id) {
+      return isHelper(fid) && (
+        (col == 'kids' && id in helper(fid).kids)
+        || (col == 'items' && id in helper(fid).groups)
+        || (col == 'log' && resource.data.pid == request.auth.uid));
+    }
+    // A helper adds points from one of their groups to one of their children,
+    // changing the child's balance by a bounded amount.
+    function helperWrite(fid, col, id) {
+      let d = request.resource.data;
+      return isHelper(fid) && (
+        (col == 'log' && resource == null
+          && d.keys().hasOnly(['kid', 'type', 'item', 'name', 'cat', 'pts', 'mins', 'note', 'ts', 'pid', 'grp'])
+          && d.pid == request.auth.uid
+          && d.kid in helper(fid).kids
+          && d.grp in helper(fid).groups
+          && ((d.type == 'earn' && d.pts > 0) || (d.type == 'deduct' && d.pts < 0))
+          && within(d.pts, 1000)
+          && d.mins == 0)
+        || (col == 'kids' && resource != null
+          && id in helper(fid).kids
+          && d.diff(resource.data).affectedKeys().hasOnly(['bal', 'earned'])
+          && within(d.get('bal', 0) - resource.data.get('bal', 0), 1000)
+          && within(d.get('earned', 0) - resource.data.get('earned', 0), 1000)));
     }
 
     // A parent already in the family renames it, updates their own display
@@ -52,8 +98,9 @@ service cloud.firestore {
         && after.members == before.members.concat([me])
         && after.names.diff(before.names).affectedKeys().hasOnly([me])
         && before.members.size() < 8
-        && get(/databases/$(database)/documents/invites/$(after.joinCode)).data.fid == fid
-        && get(/databases/$(database)/documents/invites/$(after.joinCode)).data.expires > request.time;
+        && invite(after.joinCode).fid == fid
+        && invite(after.joinCode).get('role', 'parent') == 'parent'
+        && invite(after.joinCode).expires > request.time;
     }
 
     match /families/{fid} {
@@ -73,16 +120,50 @@ service cloud.firestore {
       allow delete: if signedIn()
         && (request.auth.uid == resource.data.owner || resource.data.members == [request.auth.uid]);
 
-      // Children, the points menu, history and timers.
+      // Children, the points menu, history, timers, helpers and email-report settings.
       match /{col}/{id} {
-        allow read: if isMember(fid);
-        allow delete: if isMember(fid);
-        allow create, update: if isMember(fid)
-          && col in ['kids', 'items', 'log', 'timers']
+        allow read: if isMember(fid) || helperRead(fid, col, id);
+        allow delete: if isMember(fid)
+          || (col == 'log' && isHelper(fid) && resource.data.pid == request.auth.uid);
+        allow create, update: if (isMember(fid)
+          && col in ['kids', 'items', 'log', 'timers', 'reports']
           && request.resource.data.keys().size() <= 20
           && (col != 'log' || request.resource.data.pid == request.auth.uid
-              || (resource != null && resource.data.pid == request.resource.data.pid));
+              || (resource != null && resource.data.pid == request.resource.data.pid)))
+          || helperWrite(fid, col, id);
       }
+
+      // Teachers and helpers. A parent sees, changes and removes them (through the
+      // rule above for reading and removing); a helper reads and removes their own.
+      match /helpers/{hid} {
+        allow get: if signedIn() && hid == request.auth.uid;
+        allow delete: if signedIn() && hid == request.auth.uid;
+        // Accepting an invite: the helper copies exactly what the parent granted.
+        allow create: if signedIn() && hid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'label', 'kids', 'groups', 'familyName', 'code', 'added'])
+          && request.resource.data.uid == hid
+          && shortText(request.resource.data.name, 40)
+          && invite(request.resource.data.code).get('role', 'parent') == 'helper'
+          && invite(request.resource.data.code).fid == fid
+          && invite(request.resource.data.code).expires > request.time
+          && request.resource.data.kids == invite(request.resource.data.code).kids
+          && request.resource.data.groups == invite(request.resource.data.code).groups
+          && request.resource.data.label == invite(request.resource.data.code).label
+          && request.resource.data.familyName == invite(request.resource.data.code).familyName;
+        // A parent changes what a helper may do; a helper changes only their own name.
+        allow update: if (isMember(fid)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['label', 'kids', 'groups', 'familyName'])
+            && request.resource.data.kids is list && request.resource.data.groups is list)
+          || (signedIn() && hid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+            && shortText(request.resource.data.name, 40));
+      }
+    }
+
+    // A helper finds the families they help with:
+    // collectionGroup('helpers') where('uid', '==', their uid)
+    match /{path=**}/helpers/{hid} {
+      allow read: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
     // Invite codes. Anyone signed in can look up one code they were given
@@ -90,14 +171,23 @@ service cloud.firestore {
     match /invites/{code} {
       allow get: if signedIn();
       allow list: if false;
+      // A parent invite has no role; a helper invite says which children and groups.
       allow create: if signedIn()
         && code.size() == 8
-        && request.resource.data.keys().hasOnly(['fid', 'familyName', 'by', 'expires', 'created'])
+        && request.resource.data.keys().hasOnly(['fid', 'familyName', 'by', 'expires', 'created', 'role', 'label', 'kids', 'groups'])
+        && (!('role' in request.resource.data)
+          || (request.resource.data.role == 'helper'
+            && shortText(request.resource.data.label, 60)
+            && request.resource.data.kids is list && request.resource.data.kids.size() > 0 && request.resource.data.kids.size() <= 30
+            && request.resource.data.groups is list && request.resource.data.groups.size() > 0 && request.resource.data.groups.size() <= 30))
         && request.resource.data.by == request.auth.uid
         && isMember(request.resource.data.fid)
         && request.resource.data.expires is timestamp
         && request.resource.data.expires < request.time + duration.value(8, 'd');
-      allow delete: if signedIn() && isMember(resource.data.fid);
+      // Removed by a parent, or by the helper who just used it.
+      allow delete: if signedIn() && (isMember(resource.data.fid)
+        || (exists(/databases/$(database)/documents/families/$(resource.data.fid)/helpers/$(request.auth.uid))
+          && get(/databases/$(database)/documents/families/$(resource.data.fid)/helpers/$(request.auth.uid)).data.code == code));
       allow update: if false;
     }
 

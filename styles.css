@@ -198,3 +198,33 @@ details summary{cursor:pointer;font-weight:800;min-height:32px}
 .sg.pop{animation:starpop 1s ease}
 @keyframes starpop{0%{transform:scale(1)}30%{transform:scale(1.6) rotate(-12deg)}60%{transform:scale(.9) rotate(8deg)}100%{transform:scale(1)}}
 @media (prefers-reduced-motion:reduce){.sg.pop{animation:none}}
+/* avatars */
+.av.emo{font:400 32px/1 system-ui,"Apple Color Emoji","Segoe UI Emoji",sans-serif;background:color-mix(in srgb,var(--c) 30%,var(--card))}
+.hero .av.emo{font-size:40px}
+.lbl{font-weight:700;font-size:14px;margin:0 0 6px}
+.avs{display:flex;flex-wrap:wrap;gap:6px}
+.avs label{display:block}
+.avs input{position:absolute;opacity:0;width:1px;height:1px}
+.avo{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;border:2px solid var(--line);font-size:24px;background:var(--card);padding:0;cursor:pointer}
+.avo.ini{font:800 15px "Baloo 2",sans-serif;color:var(--mute)}
+.avs input:checked+.avo,.avo[aria-pressed=true]{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 30%,transparent)}
+.avs input:focus-visible+.avo{outline:3px solid var(--sun)}
+fieldset.rep{border:2px solid var(--line);border-radius:14px;padding:10px 14px 12px;display:grid;gap:10px;margin:0}
+fieldset.rep legend{font-weight:800;padding:0 6px}
+/* helper view */
+.hbox{margin-top:20px;padding:14px 16px;border-radius:18px;background:color-mix(in srgb,var(--green) 10%,var(--card));border:2px solid color-mix(in srgb,var(--green) 30%,var(--line))}
+.hbox p{margin:0}
+#helperBox h2{margin-top:26px}
+/* welcome guide */
+#wiz{width:min(640px,calc(100vw - 24px))}
+.wdots{display:flex;gap:6px;justify-content:center;margin-bottom:6px}
+.wdots i{width:28px;height:6px;border-radius:9px;background:var(--line)}
+.wdots i.on{background:var(--blue)}.wdots i.done{background:var(--green)}
+.wrow{display:grid;grid-template-columns:52px 1fr 80px auto;gap:8px;align-items:center}
+.wrow .x{width:44px}
+.avbtn{width:52px;height:52px;border-radius:50%;padding:0;font-size:28px;background:var(--soft);border:2px dashed var(--line)}
+.wpick{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;padding:8px;border-radius:14px;background:var(--soft)}
+.wstart{border:2px solid var(--blue);border-radius:14px;padding:10px 12px;margin-bottom:10px}
+.wdone{display:grid;justify-items:center;gap:10px;text-align:left}
+.wdone .sg{width:84px;height:84px}.wdone .sg b{font-size:26px}
+.wdone ul{margin:0;padding-left:20px;display:grid;gap:8px}

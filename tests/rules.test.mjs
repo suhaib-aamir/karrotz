@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import {
-  doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where,
-  arrayUnion, arrayRemove, Timestamp
+  doc, getDoc, setDoc, updateDoc, deleteDoc, collection, collectionGroup, getDocs, query, where,
+  arrayUnion, arrayRemove, Timestamp, writeBatch, increment
 } from 'firebase/firestore';
 
 const env = await initializeTestEnvironment({
@@ -91,6 +91,63 @@ await t('the owner can remove another parent', async () => {
   await assertSucceeds(updateDoc(doc(B, 'families/f1'), { members: arrayRemove('carol') }));
 });
 await t('the owner can delete the family', () => assertSucceeds(deleteDoc(doc(B, 'families/f1'))));
+
+// ---------- teachers and helpers ----------
+await env.withSecurityRulesDisabled(async c => {
+  const f = c.firestore();
+  await setDoc(doc(f, 'families/h1'), { name: 'Khans', owner: 'pat', members: ['pat'], names: { pat: 'Pat' }, created: 1 });
+  await setDoc(doc(f, 'families/h1/kids/ka'), { name: 'Ali', bal: 10, earned: 10, starsV: 1 });
+  await setDoc(doc(f, 'families/h1/kids/kb'), { name: 'Sara', bal: 5 });
+  await setDoc(doc(f, 'families/h1/items/ga'), { type: 'group', name: 'Online classes', acts: [] });
+  await setDoc(doc(f, 'families/h1/items/gb'), { type: 'group', name: 'Bedtime', acts: [] });
+  await setDoc(doc(f, 'families/h1/log/pl'), { kid: 'ka', type: 'earn', name: 'Made bed', pts: 2, ts: 1, pid: 'pat' });
+});
+const P = db('pat'), T = db('teacher');
+const hInv = { fid: 'h1', familyName: 'Khans', by: 'pat', expires: Timestamp.fromMillis(Date.now() + 7 * day), created: 1, role: 'helper', label: 'Ms. Lee, math', kids: ['ka'], groups: ['ga'] };
+const hDoc = { uid: 'teacher', name: 'Lee', label: 'Ms. Lee, math', kids: ['ka'], groups: ['ga'], familyName: 'Khans', code: 'TEAC2345', added: 1 };
+await t('a parent can create a helper invite', () => assertSucceeds(setDoc(doc(P, 'invites/TEAC2345'), hInv)));
+await t('a helper invite must name children and groups', () => assertFails(setDoc(doc(P, 'invites/TEAD2345'), { ...hInv, kids: [] })));
+await t('a helper invite cannot be used to join as a parent', () =>
+  assertFails(updateDoc(doc(T, 'families/h1'), { members: arrayUnion('teacher'), 'names.teacher': 'T', joinCode: 'TEAC2345' })));
+await t('a helper cannot grant themselves more children than invited', () =>
+  assertFails(setDoc(doc(T, 'families/h1/helpers/teacher'), { ...hDoc, kids: ['ka', 'kb'] })));
+await t('a helper cannot accept an invite for someone else', () =>
+  assertFails(setDoc(doc(T, 'families/h1/helpers/mallory'), { ...hDoc, uid: 'mallory' })));
+await t('a helper accepts the invite', () => assertSucceeds(setDoc(doc(T, 'families/h1/helpers/teacher'), hDoc)));
+await t('the helper can delete the invite they used', () => assertSucceeds(deleteDoc(doc(T, 'invites/TEAC2345'))));
+await t('a helper finds their families', () => assertSucceeds(getDocs(query(collectionGroup(T, 'helpers'), where('uid', '==', 'teacher')))));
+await t('nobody can list other people\'s helper roles', () => assertFails(getDocs(collectionGroup(M, 'helpers'))));
+await t('a helper cannot read the family document', () => assertFails(getDoc(doc(T, 'families/h1'))));
+await t('a helper can read an assigned child', () => assertSucceeds(getDoc(doc(T, 'families/h1/kids/ka'))));
+await t('a helper cannot read another child', () => assertFails(getDoc(doc(T, 'families/h1/kids/kb'))));
+await t('a helper can read an assigned group', () => assertSucceeds(getDoc(doc(T, 'families/h1/items/ga'))));
+await t('a helper cannot read another group', () => assertFails(getDoc(doc(T, 'families/h1/items/gb'))));
+await t('a helper cannot list the points menu', () => assertFails(getDocs(collection(T, 'families/h1/items'))));
+await t('a helper cannot read the parents\' history', () => assertFails(getDocs(collection(T, 'families/h1/log'))));
+const give = (id, o = {}) => { const b = writeBatch(T);
+  b.set(doc(T, 'families/h1/log/' + id), { kid: 'ka', type: 'earn', item: 'a1', name: 'Paid attention', cat: 'Online classes', pts: 2, mins: 0, note: '', ts: Date.now(), pid: 'teacher', grp: 'ga', ...o });
+  b.update(doc(T, 'families/h1/kids/' + (o.kid || 'ka')), { bal: increment(o.pts ?? 2), earned: increment(Math.max(0, o.pts ?? 2)) }); return b.commit(); };
+await t('a helper gives points from their group', () => assertSucceeds(give('t1')));
+await t('a helper takes points away from their group', () => { const b = writeBatch(T);
+  b.set(doc(T, 'families/h1/log/t2'), { kid: 'ka', type: 'deduct', item: 'a2', name: 'Late', cat: 'Online classes', pts: -2, mins: 0, note: '', ts: Date.now(), pid: 'teacher', grp: 'ga' });
+  b.update(doc(T, 'families/h1/kids/ka'), { bal: increment(-2) }); return assertSucceeds(b.commit()); });
+await t('a helper cannot use a group they were not given', () => assertFails(give('t3', { grp: 'gb' })));
+await t('a helper cannot give points to another child', () => assertFails(give('t4', { kid: 'kb' })));
+await t('a helper cannot give huge amounts', () => assertFails(give('t5', { pts: 5000 })));
+await t('a helper cannot set a balance directly', () => assertFails(updateDoc(doc(T, 'families/h1/kids/ka'), { bal: 9999 })));
+await t('a helper cannot rename a child', () => assertFails(updateDoc(doc(T, 'families/h1/kids/ka'), { name: 'X' })));
+await t('a helper can list their own entries', () => assertSucceeds(getDocs(query(collection(T, 'families/h1/log'), where('pid', '==', 'teacher')))));
+await t('a helper cannot delete a parent\'s entry', () => assertFails(deleteDoc(doc(T, 'families/h1/log/pl'))));
+await t('a helper can undo their own entry', () => assertSucceeds(deleteDoc(doc(T, 'families/h1/log/t1'))));
+await t('a helper cannot change what they may do', () => assertFails(updateDoc(doc(T, 'families/h1/helpers/teacher'), { kids: ['ka', 'kb'] })));
+await t('a helper can change their own name', () => assertSucceeds(updateDoc(doc(T, 'families/h1/helpers/teacher'), { name: 'Mrs. Lee' })));
+await t('a parent can see helpers', () => assertSucceeds(getDocs(collection(P, 'families/h1/helpers'))));
+await t('a parent can change a helper\'s children and groups', () => assertSucceeds(updateDoc(doc(P, 'families/h1/helpers/teacher'), { kids: ['ka', 'kb'], groups: ['ga', 'gb'] })));
+await t('then the helper can read the new child', () => assertSucceeds(getDoc(doc(T, 'families/h1/kids/kb'))));
+await t('a parent can save email-report settings', () => assertSucceeds(setDoc(doc(P, 'families/h1/reports/ka'), { email: 'ali@example.com', freq: ['weekly'], tz: 'America/Los_Angeles' })));
+await t('a helper cannot read email-report settings', () => assertFails(getDoc(doc(T, 'families/h1/reports/ka'))));
+await t('a parent can remove a helper', () => assertSucceeds(deleteDoc(doc(P, 'families/h1/helpers/teacher'))));
+await t('a removed helper loses access at once', () => assertFails(getDoc(doc(T, 'families/h1/kids/ka'))));
 
 await env.cleanup();
 console.log(`\n${pass} passed, ${failures} failed`);
